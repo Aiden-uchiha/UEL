@@ -1725,76 +1725,37 @@ function topContributorsPerLeg(){
   const out=[];
   app.state.matches.forEach(m=>{
     if(isTournamentMatch(m)&&app.state.competitionMode!=='tournament')return;
-    const agg=matchAggregate(m);
-    if(!agg.legs.length)return;
+    const agg=matchAggregate(m);if(!agg.legs.length)return;
     const ps=m.playerStats||{};
     agg.legs.forEach(matchLeg=>{
       const byTeam={};
       Object.keys(ps).forEach(pid=>{
         if(!playerById(pid))return;
-        const playerLegs=ps[pid];
-        const lg=Array.isArray(playerLegs)?playerLegs[matchLeg.n-1]:null;
+        const playerLegs=ps[pid],lg=Array.isArray(playerLegs)?playerLegs[matchLeg.n-1]:null;
         if(!lg||!lg.played)return;
-        const tid=teamForMatch(m,pid);
-        if(!tid)return;
-        const g=Math.max(0,Number(lg.goals)||0);
-        const a=Math.max(0,Number(lg.assists)||0);
-        const sv=Math.max(0,Number(lg.saves)||0);
-        const tk=Math.max(0,Number(lg.tackles)||0);
-        const score=g*5+a*5+sv*2+tk;
-        (byTeam[tid]=byTeam[tid]||[]).push({pid,score,g,a,sv,tk});
+        const tid=teamForMatch(m,pid);if(!tid)return;
+        const score=(Number(lg.goals)||0)*5+(Number(lg.assists)||0)*3+(Number(lg.saves)||0)+(Number(lg.tackles)||0)*.5;
+        (byTeam[tid]=byTeam[tid]||[]).push({pid,score,g:Number(lg.goals)||0,a:Number(lg.assists)||0});
       });
       Object.keys(byTeam).forEach(tid=>{
-        const isA=tid===m.teamAId;
-        const teamGoals=Number(isA?matchLeg.a:matchLeg.b)||0;
-        const oppGoals=Number(isA?matchLeg.b:matchLeg.a)||0;
-        out.push({
-          matchId:m.id,leg:matchLeg.n,teamId:tid,
-          players:byTeam[tid],teamGoals,oppGoals
-        });
+        byTeam[tid].sort((a,b)=>b.score-a.score);
+        out.push({matchId:m.id,leg:matchLeg.n,teamId:tid,players:byTeam[tid]});
       });
     });
   });
   return out;
 }
 
-/* Fair One Man Army:
-   - Every fielded teammate contributes to the team's output total.
-   - Goals and assists use the configured Ballon d'Or weights; saves count x2 and tackles x1.
-   - A team must win/draw, unless the individual records at least 3.5 G+A in a loss.
-   - Only output share above 40% earns credit.
-   - At least 3 players must be fielded for that team in the leg.
-   - Per-player carry totals are rounded to 2 decimals for consistent ties. */
-const OMA_MIN_FIELDED=3;
-const OMA_MIN_SHARE=0.40;
-const OMA_LOSS_MIN_GA=3.5;
-const OMA_SAVE_WEIGHT=2;
-const OMA_TACKLE_WEIGHT=1;
 function oneManArmy(){
-  const W=Object.assign({},BALLONDOR_DEFAULT,(app.state.settings&&app.state.settings.ballondor)||{});
-  const carry={};
-  topContributorsPerLeg().forEach(entry=>{
-    if(entry.players.length<OMA_MIN_FIELDED)return;
-    const pts=p=>
-      p.g*Number(W.goals)+
-      p.a*Number(W.assists)+
-      p.sv*OMA_SAVE_WEIGHT+
-      p.tk*OMA_TACKLE_WEIGHT;
-    const total=entry.players.reduce((sum,p)=>sum+pts(p),0);
-    if(total<=0)return;
-    const lost=entry.teamGoals<entry.oppGoals;
-    entry.players.forEach(p=>{
-      if(lost&&(p.g+p.a)<OMA_LOSS_MIN_GA)return;
-      const excessShare=pts(p)/total-OMA_MIN_SHARE;
-      if(excessShare>0)carry[p.pid]=(carry[p.pid]||0)+excessShare;
-    });
+  const counts = {};
+  topContributorsPerLeg().forEach(entry => {
+    if (!entry.players.length) return;
+    const top = entry.players[0];
+    if (top.score <= 0) return;
+    counts[top.pid] = (counts[top.pid] || 0) + 1;
   });
-  Object.keys(carry).forEach(pid=>{
-    carry[pid]=Math.round(carry[pid]*100)/100;
-  });
-  return carry;
+  return counts;
 }
-
 function bestDuo(){
   const pairs=new Map();
   app.state.matches.forEach(m=>{
@@ -2029,12 +1990,11 @@ function buildAwards(){
     { key:'defender',    icon:awardEmoji('defender','Best Defender'), title:'Best Defender',desc:'Most tackles made.',        rows: pRows('tackles') },
     {
       key:'oma', icon:awardEmoji('oma','One Man Army'), title:'One Man Army',
-      desc:'Fair carry score: output share above 40% on a win/draw, or 3.5+ goals and assists in a loss. At least 3 teammates must be fielded.',
+      desc:'Most matches as his team\'s top contributor.',
       rows: app.state.players.map(p => ({
         id: p.id,
         label:p.name, color: teamById(p.teamId).color, sub: teamById(p.teamId).name,
-        value: oma[p.id] || 0,
-        fmt: v => Number(v).toFixed(2)
+        value: oma[p.id] || 0
       })).sort((a,b) => b.value - a.value)
     },
     {
