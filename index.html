@@ -1734,27 +1734,58 @@ function topContributorsPerLeg(){
         const playerLegs=ps[pid],lg=Array.isArray(playerLegs)?playerLegs[matchLeg.n-1]:null;
         if(!lg||!lg.played)return;
         const tid=teamForMatch(m,pid);if(!tid)return;
-        const score=(Number(lg.goals)||0)*5+(Number(lg.assists)||0)*3+(Number(lg.saves)||0)+(Number(lg.tackles)||0)*.5;
-        (byTeam[tid]=byTeam[tid]||[]).push({pid,score,g:Number(lg.goals)||0,a:Number(lg.assists)||0});
+        const g=Number(lg.goals)||0,a=Number(lg.assists)||0,sv=Number(lg.saves)||0,tk=Number(lg.tackles)||0;
+        const score=g*5+a*3+sv+tk*.5;
+        (byTeam[tid]=byTeam[tid]||[]).push({pid,score,g,a,sv,tk});
       });
       Object.keys(byTeam).forEach(tid=>{
         byTeam[tid].sort((a,b)=>b.score-a.score);
-        out.push({matchId:m.id,leg:matchLeg.n,teamId:tid,players:byTeam[tid]});
+        const mine=tid===m.teamAId?matchLeg.a:matchLeg.b, theirs=tid===m.teamAId?matchLeg.b:matchLeg.a;
+        out.push({matchId:m.id,leg:matchLeg.n,teamId:tid,players:byTeam[tid],teamGoals:Number(mine)||0,oppGoals:Number(theirs)||0});
       });
     });
   });
   return out;
 }
 
+/* One Man Army (fair version)
+   A one-man army does it ON HIS OWN while his teammates do little. Per leg, per team:
+   1) TEAM OUTPUT = everything every fielded player did (goals, assists, saves, tackles). Teammates' help counts.
+   2) YOUR OWN OUTPUT = only what you did without help: goals that a teammate did NOT set up + your saves + your tackles.
+      Goals set up by teammates' assists are shared work, so they are removed:
+      assisted share of goals = min(1, team assists / team goals), so solo goals = goals x (1 - that share).
+      (A player whose goals all come from a playmaker's assists is not a one-man army.)
+   3) Only the part of your share ABOVE OMA_MIN_SHARE (25% = an equal split of a 4-man team) earns credit.
+   4) Win/draw = full credit. A lost leg still counts (weak teammates are the point), scaled by what you made yourself:
+      full credit at OMA_LOSS_MIN_GA (3.5) solo goals + assists or more, proportional below, nothing if you did nothing up front.
+   5) Credits are added up over every leg of the season. Teams that fielded fewer than OMA_MIN_FIELDED players are ignored.
+   Totals are rounded to 2 decimals so what is shown is exactly what decides ties. */
+const OMA_MIN_FIELDED = 3;
+const OMA_MIN_SHARE = 0.25;
+const OMA_LOSS_MIN_GA = 3.5;
+const OMA_SAVE_WEIGHT = 2;
+const OMA_TACKLE_WEIGHT = 1;
 function oneManArmy(){
-  const counts = {};
+  const W = Object.assign({}, BALLONDOR_DEFAULT, (app.state.settings && app.state.settings.ballondor) || {});
+  const carry = {};
   topContributorsPerLeg().forEach(entry => {
-    if (!entry.players.length) return;
-    const top = entry.players[0];
-    if (top.score <= 0) return;
-    counts[top.pid] = (counts[top.pid] || 0) + 1;
+    if (entry.players.length < OMA_MIN_FIELDED) return;
+    const teamGoals = entry.players.reduce((s, p) => s + p.g, 0);
+    const teamAssists = entry.players.reduce((s, p) => s + p.a, 0);
+    const assistedShare = teamGoals > 0 ? Math.min(1, teamAssists / teamGoals) : 0;
+    const total = entry.players.reduce((s, p) => s + p.g * Number(W.goals) + p.a * Number(W.assists) + p.sv * OMA_SAVE_WEIGHT + p.tk * OMA_TACKLE_WEIGHT, 0);
+    if (total <= 0) return;
+    const lost = entry.teamGoals < entry.oppGoals;
+    entry.players.forEach(p => {
+      const soloGoals = p.g * (1 - assistedShare);
+      const own = soloGoals * Number(W.goals) + p.sv * OMA_SAVE_WEIGHT + p.tk * OMA_TACKLE_WEIGHT;
+      const resultFactor = lost ? Math.min(1, (soloGoals + p.a) / OMA_LOSS_MIN_GA) : 1;
+      const extra = (own / total - OMA_MIN_SHARE) * resultFactor;
+      if (extra > 0) carry[p.pid] = (carry[p.pid] || 0) + extra;
+    });
   });
-  return counts;
+  Object.keys(carry).forEach(pid => { carry[pid] = Math.round(carry[pid] * 100) / 100; });
+  return carry;
 }
 function bestDuo(){
   const pairs=new Map();
@@ -1859,7 +1890,7 @@ function ballonDor(){
   const oma = oneManArmy();
   const omaMaximum = Object.keys(oma).reduce((m, pid) => Math.max(m, Number(oma[pid]) || 0), 0);
   const omaLeaders = new Set(omaMaximum > 0
-    ? Object.keys(oma).filter(pid => (Number(oma[pid]) || 0) === omaMaximum)
+    ? Object.keys(oma).filter(pid => Math.abs((Number(oma[pid]) || 0) - omaMaximum) < 1e-9)
     : []);
 
   const teamBonusForRank = rank => {
@@ -1990,11 +2021,12 @@ function buildAwards(){
     { key:'defender',    icon:awardEmoji('defender','Best Defender'), title:'Best Defender',desc:'Most tackles made.',        rows: pRows('tackles') },
     {
       key:'oma', icon:awardEmoji('oma','One Man Army'), title:'One Man Army',
-      desc:'Most matches as his team\'s top contributor.',
+      desc:'Did it on his own: points for every leg where his own work (goals no teammate set up, saves, tackles) was over 25% of everything his team did. Goals set up by teammates don\'t count. Losing legs still count, scaled by his solo output.',
       rows: app.state.players.map(p => ({
         id: p.id,
         label:p.name, color: teamById(p.teamId).color, sub: teamById(p.teamId).name,
-        value: oma[p.id] || 0
+        value: oma[p.id] || 0,
+        fmt: v => Number(v).toFixed(2)
       })).sort((a,b) => b.value - a.value)
     },
     {
