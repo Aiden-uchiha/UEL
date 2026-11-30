@@ -334,6 +334,7 @@ tr.leg-total td{font-weight:900;color:var(--gold);background:rgba(255,213,61,.06
 .tour-hero-stats b{font-size:23px;color:#fff;font-weight:1000;font-variant-numeric:tabular-nums}
 .tour-hero-stats span{font-size:8px;color:var(--dim);letter-spacing:1.4px;font-weight:900}
 .tour-hero-champion{position:relative;z-index:1;margin-top:14px;color:var(--gold);font-weight:900}
+.tour-winner-trophy{width:76px;height:76px;object-fit:contain;display:block;filter:drop-shadow(0 0 15px rgba(255,213,61,.42));flex:0 0 auto}.registry-winner{display:flex;align-items:center;gap:14px;min-width:0}.registry-winner .tour-winner-trophy{width:68px;height:68px}.registry-winner-info{min-width:0;flex:1}.tour-hero-champion{display:flex;align-items:center;gap:12px}.tour-hero-champion .tour-winner-trophy{width:62px;height:62px}
 .tour-page-actions{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
 .tour-tabs{display:flex;gap:6px;overflow-x:auto;border-bottom:1px solid var(--line);scrollbar-width:none}
 .tour-tabs button{flex:0 0 auto;padding:13px 16px;border:0;border-bottom:3px solid transparent;background:transparent;color:var(--dim);font:inherit;font-size:10px;font-weight:950;letter-spacing:1px;text-transform:uppercase;cursor:pointer}
@@ -2605,7 +2606,25 @@ VIEWS.registry = () => {
     <div class="statbox"><div class="v">${activeCount}</div><div class="l">Signed Players</div></div>
     <div class="statbox"><div class="v">${faCount}</div><div class="l">Free Agents</div></div>
     <div class="statbox"><div class="v">${money(s.teams.reduce((a,t)=>a+(t.value||0),0))}</div><div class="l">Total Treasury</div></div>
-  </div>`;
+  </div>
+
+  const completedTournaments = (s.tournaments || []).filter(t => t && t.completed && t.winner && teamById(t.winner));
+  if (completedTournaments.length){
+    html += `<div class="section-title">🏆 Tournament Winners</div><div class="grid g2">`;
+    completedTournaments.slice().reverse().forEach(t => {
+      const champion = teamById(t.winner);
+      html += `<div class="card anim registry-winner">
+        <img class="tour-winner-trophy" src="https://cdn.discordapp.com/attachments/1567155067843514459/1576798636589719684/d7dda6da-ccb3-4e50-a14f-5cf8dd19a9c1.png?ex=6b0e3baa&is=6b0cea2a&hm=11948d7a871ed9dc812342231e1d699e75450c3b59458fdc5a7fb73c9eb8edd7" alt="UEL Tournament Winners Trophy" loading="lazy" referrerpolicy="no-referrer">
+        <div class="registry-winner-info">
+          <div class="tiny muted" style="letter-spacing:1.4px;text-transform:uppercase">Tournament Champion</div>
+          <b style="display:block;color:var(--gold);font-size:15px;margin:3px 0">${esc(t.name)}</b>
+          <div class="row" style="gap:7px">${teamLogo(champion,24)}<b>${esc(champion.name)}</b></div>
+        </div>
+        <span class="pill li">WINNER</span>
+      </div>`;
+    });
+    html += `</div>`;
+  }
 
   if (!s.teams.length){
     html += `<div class="empty"><span class="big">🛸</span>No teams yet.<br>
@@ -3626,7 +3645,7 @@ VIEWS.tournament = () => {
       <div class="kv"><span>Teams</span><b>${t.teams.length}</b></div>
       <div class="kv"><span>Groups</span><b>${t.groups.length}</b></div>
       <div class="kv"><span>Knockout legs</span><b>${t.koLegs}</b></div>
-      ${winner ? `<div class="kv"><span>🏆 Winner</span><b style="color:var(--gold)">${esc(winner.name)}</b></div>` : ''}
+      ${winner ? `<div class="kv"><span>🏆 Winner</span><b style="color:var(--gold)"><img class="tour-winner-trophy" src="https://cdn.discordapp.com/attachments/1567155067843514459/1576798636589719684/d7dda6da-ccb3-4e50-a14f-5cf8dd19a9c1.png?ex=6b0e3baa&is=6b0cea2a&hm=11948d7a871ed9dc812342231e1d699e75450c3b59458fdc5a7fb73c9eb8edd7" alt="Tournament trophy" loading="lazy" style="width:28px;height:28px;display:inline-block;vertical-align:middle;margin-right:6px">${esc(winner.name)}</b></div>` : ''}
     </div>`;
   });
   html += `</div>`;
@@ -3896,7 +3915,7 @@ function tournamentDetail(t){
     '<div class="tour-hero-stats"><div><b>' + t.teams.length + '</b><span>TEAMS</span></div><div><b>' + t.groups.length +
     '</b><span>GROUPS</span></div><div><b>' + schedule.length + '</b><span>GROUP MATCHDAYS</span></div><div><b>' +
     playedCount + '/' + allFixtures.length + '</b><span>MATCHES PLAYED</span></div></div>' +
-    (t.completed && t.winner ? '<div class="tour-hero-champion">🏆 Champion: ' + teamLink(teamById(t.winner),28) + '</div>' : '') +
+    (t.completed && t.winner && teamById(t.winner) ? '<div class="tour-hero-champion"><img class="tour-winner-trophy" src="https://cdn.discordapp.com/attachments/1567155067843514459/1576798636589719684/d7dda6da-ccb3-4e50-a14f-5cf8dd19a9c1.png?ex=6b0e3baa&is=6b0cea2a&hm=11948d7a871ed9dc812342231e1d699e75450c3b59458fdc5a7fb73c9eb8edd7" alt="UEL Tournament Winners Trophy" loading="lazy" referrerpolicy="no-referrer"><span>Champion: ' + teamLink(teamById(t.winner),28) + '</span></div>' : '') +
     '</section><div class="tour-page-actions"><button class="btn sm" data-act="tournament:back">← Tournament Directory</button><div class="head-actions">' +
     (app.isAdmin && t.phase==='group' ? '<button class="btn sm lime" data-act="tournament:advance" data-id="' + t.id + '" ' + (groupComplete(t)?'':'disabled') + '>➡️ Advance to Knockout</button>' : '') +
     (app.isAdmin ? '<button class="btn sm danger" data-act="tournament:del" data-id="' + t.id + '">🗑️ Delete Tournament</button>' : '') +
