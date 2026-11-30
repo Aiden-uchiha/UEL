@@ -2606,7 +2606,7 @@ VIEWS.registry = () => {
     <div class="statbox"><div class="v">${activeCount}</div><div class="l">Signed Players</div></div>
     <div class="statbox"><div class="v">${faCount}</div><div class="l">Free Agents</div></div>
     <div class="statbox"><div class="v">${money(s.teams.reduce((a,t)=>a+(t.value||0),0))}</div><div class="l">Total Treasury</div></div>
-  </div>
+  </div>`;
 
   const completedTournaments = (s.tournaments || []).filter(t => t && t.completed && t.winner && teamById(t.winner));
   if (completedTournaments.length){
