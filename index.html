@@ -1741,7 +1741,7 @@ function topContributorsPerLeg(){
       Object.keys(byTeam).forEach(tid=>{
         byTeam[tid].sort((a,b)=>b.score-a.score);
         const mine=tid===m.teamAId?matchLeg.a:matchLeg.b, theirs=tid===m.teamAId?matchLeg.b:matchLeg.a;
-        out.push({matchId:m.id,leg:matchLeg.n,teamId:tid,players:byTeam[tid],teamGoals:Number(mine)||0,oppGoals:Number(theirs)||0});
+        out.push({matchId:m.id,leg:matchLeg.n,teamId:tid,players:byTeam[tid],teamGoals:Number(mine)||0,oppGoals:Number(theirs)||0,matchGoals:Number(tid===m.teamAId?agg.a:agg.b)||0,matchOppGoals:Number(tid===m.teamAId?agg.b:agg.a)||0});
       });
     });
   });
@@ -1749,17 +1749,17 @@ function topContributorsPerLeg(){
 }
 
 /* One Man Army (fair version)
-   A one-man army does it ON HIS OWN while his teammates do little. Per leg, per team:
-   1) TEAM OUTPUT = everything every fielded player did (goals, assists, saves, tackles). Teammates' help counts.
-   2) YOUR OWN OUTPUT = only what you did without help: goals that a teammate did NOT set up + your saves + your tackles.
-      Goals set up by teammates' assists are shared work, so they are removed:
-      assisted share of goals = min(1, team assists / team goals), so solo goals = goals x (1 - that share).
-      (A player whose goals all come from a playmaker's assists is not a one-man army.)
-   3) Only the part of your share ABOVE OMA_MIN_SHARE (25% = an equal split of a 4-man team) earns credit.
-   4) Win/draw = full credit. A lost leg still counts (weak teammates are the point), scaled by what you made yourself:
-      full credit at OMA_LOSS_MIN_GA (3.5) solo goals + assists or more, proportional below, nothing if you did nothing up front.
-   5) Credits are added up over every leg of the season. Teams that fielded fewer than OMA_MIN_FIELDED players are ignored.
-   Totals are rounded to 2 decimals so what is shown is exactly what decides ties. */
+   Every stat is a PLUS for the player who did it and a MINUS for his teammates' claim. Per leg, per team:
+   1) Everyone's points = goals + assists + saves + tackles (goal/assist = Ballon d'Or weights, save x2, tackle x1).
+      Assists count in full: playmaking is work, same as scoring.
+   2) SHARE = your points / the whole team's points. Strong teammates (goals, assists, saves, tackles) make the team total
+      bigger, so your share shrinks. Only the part above OMA_MIN_SHARE (25% = an equal split of a 4-man team) can earn credit.
+   3) LEAD = how far you are ahead of your BEST teammate in that leg: 1 - bestTeammate / you (0 if a teammate matched you).
+      A team full of bangers or a co-star next to you means no one-man army.
+   4) Credit = (share - 25%) x lead. Summed over every leg of the season.
+   5) Matches have 2 legs, so the result is judged on the whole MATCH. Won/drew = full credit. A lost match still counts
+      (weak teammates are the point) but is scaled by your goals+assists in that leg: full at OMA_LOSS_MIN_GA (3.5) or more.
+   Teams that fielded fewer than OMA_MIN_FIELDED players in a leg are ignored. Totals are rounded to 2 decimals. */
 const OMA_MIN_FIELDED = 3;
 const OMA_MIN_SHARE = 0.25;
 const OMA_LOSS_MIN_GA = 3.5;
@@ -1770,18 +1770,18 @@ function oneManArmy(){
   const carry = {};
   topContributorsPerLeg().forEach(entry => {
     if (entry.players.length < OMA_MIN_FIELDED) return;
-    const teamGoals = entry.players.reduce((s, p) => s + p.g, 0);
-    const teamAssists = entry.players.reduce((s, p) => s + p.a, 0);
-    const assistedShare = teamGoals > 0 ? Math.min(1, teamAssists / teamGoals) : 0;
-    const total = entry.players.reduce((s, p) => s + p.g * Number(W.goals) + p.a * Number(W.assists) + p.sv * OMA_SAVE_WEIGHT + p.tk * OMA_TACKLE_WEIGHT, 0);
+    const pts = p => p.g * Number(W.goals) + p.a * Number(W.assists) + p.sv * OMA_SAVE_WEIGHT + p.tk * OMA_TACKLE_WEIGHT;
+    const all = entry.players.map(p => ({ p, v: pts(p) }));
+    const total = all.reduce((s, x) => s + x.v, 0);
     if (total <= 0) return;
-    const lost = entry.teamGoals < entry.oppGoals;
-    entry.players.forEach(p => {
-      const soloGoals = p.g * (1 - assistedShare);
-      const own = soloGoals * Number(W.goals) + p.sv * OMA_SAVE_WEIGHT + p.tk * OMA_TACKLE_WEIGHT;
-      const resultFactor = lost ? Math.min(1, (soloGoals + p.a) / OMA_LOSS_MIN_GA) : 1;
-      const extra = (own / total - OMA_MIN_SHARE) * resultFactor;
-      if (extra > 0) carry[p.pid] = (carry[p.pid] || 0) + extra;
+    const lost = entry.matchGoals < entry.matchOppGoals;
+    all.forEach(x => {
+      if (x.v <= 0) return;
+      const bestTeammate = Math.max(...all.filter(y => y.p !== x.p).map(y => y.v));
+      const lead = Math.max(0, 1 - bestTeammate / x.v);
+      const resultFactor = lost ? Math.min(1, (x.p.g + x.p.a) / OMA_LOSS_MIN_GA) : 1;
+      const extra = Math.max(0, x.v / total - OMA_MIN_SHARE) * lead * resultFactor;
+      if (extra > 0) carry[x.p.pid] = (carry[x.p.pid] || 0) + extra;
     });
   });
   Object.keys(carry).forEach(pid => { carry[pid] = Math.round(carry[pid] * 100) / 100; });
@@ -2021,7 +2021,7 @@ function buildAwards(){
     { key:'defender',    icon:awardEmoji('defender','Best Defender'), title:'Best Defender',desc:'Most tackles made.',        rows: pRows('tackles') },
     {
       key:'oma', icon:awardEmoji('oma','One Man Army'), title:'One Man Army',
-      desc:'Did it on his own: points for every leg where his own work (goals no teammate set up, saves, tackles) was over 25% of everything his team did. Goals set up by teammates don\'t count. Losing legs still count, scaled by his solo output.',
+      desc:'Did the most of his team\'s work: every goal, assist, save and tackle counts for him and against his teammates. Points for each leg where he had over 25% of the team\'s output AND a clear lead over his best teammate. Banger teammates = no credit.',
       rows: app.state.players.map(p => ({
         id: p.id,
         label:p.name, color: teamById(p.teamId).color, sub: teamById(p.teamId).name,
