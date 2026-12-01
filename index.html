@@ -4020,7 +4020,10 @@ function capturePlayerAwardWinners(){
     if(!rows.length)return;
     const maxValue=Math.max(...rows.map(row=>Number(row.value)||0));
     if(!(maxValue>0))return;
-    rows.filter(row=>Math.abs((Number(row.value)||0)-maxValue)<1e-9).forEach(row=>{
+    const winningRows=award.key==='ballon'
+      ? [rows[0]]
+      : rows.filter(row=>Math.abs((Number(row.value)||0)-maxValue)<1e-9);
+    winningRows.forEach(row=>{
       const ids=[row.id];if(row.p2Id)ids.push(row.p2Id);
       ids.forEach((playerId,index)=>{
         const mateId=row.p2Id?(index===0?row.p2Id:row.id):null;
@@ -6805,7 +6808,7 @@ function playerProfileHTML(pid){
         '<div class="between" style="gap:8px;margin-bottom:8px"><b>' + esc(a.seasonName || 'Season') + '</b>' +
         '<span class="pill cy">' + competitionLabel + '</span></div>' +
         '<div class="tiny muted" style="margin-bottom:8px">' + esc(a.competitionName || a.leagueName || 'UEL') +
-        ' · Archived ' + new Date(a.archivedAt || 0).toLocaleDateString() + '</div>' +
+        ' · ' + (a.isExportSnapshot ? 'Exported ' : 'Archived ') + new Date(a.archivedAt || 0).toLocaleDateString() + '</div>' +
         '<div class="row" style="gap:7px;flex-wrap:wrap">' +
         won.map(w => '<span class="pill li">' + (w.icon || '🏆') + ' ' + esc(w.title) +
           (w.detail ? ' · ' + esc(w.detail) : '') + '</span>').join('') +
@@ -7116,6 +7119,28 @@ async function downloadSeasonHTMLSnapshot(){
     delete state._needsHypeCyclePersist;
     delete state._needsBallonFormulaPersist;
     state.settings.isAdmin = false;
+
+    /* Preserve the live season's award winners inside this offline export only.
+       This does not write to Firebase or reset the current season. */
+    const exportAwards = capturePlayerAwardWinners();
+    if (exportAwards.length){
+      const exportMode = app.state.competitionMode === 'tournament' ? 'tournament' : 'league';
+      const completedNames = (app.state.tournaments || []).filter(t => t.completed).map(t => t.name).filter(Boolean);
+      const exportCompetitionName = exportMode === 'tournament'
+        ? (completedNames.length === 1 ? completedNames[0] : 'Tournament')
+        : (app.state.leagueName || 'League');
+      state.archives = Array.isArray(state.archives) ? state.archives : [];
+      state.archives.push({
+        id:'export-' + Date.now(),
+        leagueName:state.leagueName,
+        seasonName:state.seasonName,
+        competitionMode:exportMode,
+        competitionName:exportCompetitionName,
+        playerAwards:exportAwards,
+        archivedAt:Date.now(),
+        isExportSnapshot:true
+      });
+    }
 
     /* Fan Hype totals live outside the league document; freeze the current cycle's totals. */
     const cycle = currentHypeCycleId();
