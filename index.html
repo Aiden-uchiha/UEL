@@ -3968,9 +3968,11 @@ function tournamentDetail(t){
 function teamOfTheSeason(){
   const st = computePlayerStats();
   const pool = app.state.players.map(p => ({ p, s: st[p.id] || {} }));
+  const selected = new Set();
   const pick = keys => {
     let best = null;
     pool.forEach(x => {
+      if (selected.has(x.p.id)) return;
       if (!best){ best = x; return; }
       for (let i = 0; i < keys.length; i++){
         const d = (+x.s[keys[i]] || 0) - (+best.s[keys[i]] || 0);
@@ -3978,14 +3980,56 @@ function teamOfTheSeason(){
         if (d < 0) return;
       }
     });
-    return (best && (+best.s[keys[0]] || 0) > 0) ? best : null;
+    if (!best || !(+best.s[keys[0]] > 0)) return null;
+    selected.add(best.p.id);
+    return best;
   };
+  /* Specialist priority: Goalkeeper → Defender → Playmaker → Striker. */
+  const gk = pick(['saves','tackles','goals','assists']);
+  const cb = pick(['tackles','saves','goals','assists']);
+  const cam = pick(['assists','goals','tackles','saves']);
+  const strikerPick = pick(['goals','assists','tackles','saves']);
+  /* Keep the existing visible card order. */
   return [
-    { slot:'ST',  icon:'⚽', role:'Striker',    key:'goals',   unit:'Goals',   row: pick(['goals','assists','tackles','saves']) },
-    { slot:'CAM', icon:'🎯', role:'Playmaker',  key:'assists', unit:'Assists', row: pick(['assists','goals','tackles','saves']) },
-    { slot:'CB',  icon:'🛡️', role:'Defender',   key:'tackles', unit:'Tackles', row: pick(['tackles','saves','goals','assists']) },
-    { slot:'GK',  icon:'🧤', role:'Goalkeeper', key:'saves',   unit:'Saves',   row: pick(['saves','tackles','goals','assists']) }
+    { slot:'ST',  icon:'⚽', role:'Striker',    key:'goals',   unit:'Goals',   row:strikerPick },
+    { slot:'CAM', icon:'🎯', role:'Playmaker',  key:'assists', unit:'Assists', row:cam },
+    { slot:'CB',  icon:'🛡️', role:'Defender',   key:'tackles', unit:'Tackles', row:cb },
+    { slot:'GK',  icon:'🧤', role:'Goalkeeper', key:'saves',   unit:'Saves',   row:gk }
   ];
+}
+
+
+function capturePlayerAwardWinners(){
+  const mode = app.state.competitionMode === 'tournament' ? 'tournament' : 'league';
+  const teamTitle = mode === 'tournament' ? 'Team of the Tournament' : 'Team of the Season';
+  const winners = [];
+  const addWinner = (playerId,key,title,icon,detail,value) => {
+    const player=playerById(playerId);
+    if(!player)return;
+    const team=teamById(player.teamId);
+    winners.push({playerId:player.id,playerName:player.name,teamId:player.teamId||null,teamName:team?team.name:'No team',key,title,icon:icon||'🏆',detail:detail||'',value:Number(value)||0});
+  };
+  teamOfTheSeason().forEach(slot=>{
+    if(!slot.row||!slot.row.p)return;
+    addWinner(slot.row.p.id,'team-of-season',teamTitle,slot.icon,slot.slot+' · '+slot.role,slot.row.s&&slot.row.s[slot.key]);
+  });
+  /* Snapshot the existing individual-award leaders; their formulas and rankings stay untouched. */
+  const built=buildAwards();
+  (built.playerAwards||[]).forEach(award=>{
+    const rows=award.rows||[];
+    if(!rows.length)return;
+    const maxValue=Math.max(...rows.map(row=>Number(row.value)||0));
+    if(!(maxValue>0))return;
+    rows.filter(row=>Math.abs((Number(row.value)||0)-maxValue)<1e-9).forEach(row=>{
+      const ids=[row.id];if(row.p2Id)ids.push(row.p2Id);
+      ids.forEach((playerId,index)=>{
+        const mateId=row.p2Id?(index===0?row.p2Id:row.id):null;
+        const mate=mateId?playerById(mateId):null;
+        addWinner(playerId,award.key,award.title,award.icon,mate?'Best Duo with '+mate.name:'',row.value);
+      });
+    });
+  });
+  return winners;
 }
 
 VIEWS.awards = () => {
@@ -6642,6 +6686,9 @@ function playerProfileHTML(pid){
   const s = st[p.id] || {};
   const tm = teamById(p.teamId);
   const avg = playerAverages(s);
+  const awardSeasons = (app.state.archives || []).filter(a =>
+    Array.isArray(a.playerAwards) && a.playerAwards.some(w => w.playerId === p.id)
+  ).sort((a,b) => (b.archivedAt || 0) - (a.archivedAt || 0));
 
   const myMatches = app.state.matches.filter(m => {
     if(isTournamentMatch(m)&&app.state.competitionMode!=='tournament')return false;
@@ -6748,6 +6795,22 @@ function playerProfileHTML(pid){
       ${Object.keys(legGrades).length ? Object.keys(legGrades).sort().map(g =>
         `<span class="pill"><span class="rk rk-${g}">${g}</span> × ${legGrades[g]}</span>`).join('') : '<span class="muted small">No legs played yet</span>'}
     </div>
+
+
+    <div class="section-title" style="margin-top:16px">Career Awards (${awardSeasons.reduce((n,a)=>n+a.playerAwards.filter(w=>w.playerId===p.id).length,0)})</div>
+    ${awardSeasons.length ? awardSeasons.map(a => {
+      const won = a.playerAwards.filter(w => w.playerId === p.id);
+      const competitionLabel = a.competitionMode === 'tournament' ? 'TOURNAMENT' : 'LEAGUE';
+      return '<section class="card anim" style="margin-bottom:9px">' +
+        '<div class="between" style="gap:8px;margin-bottom:8px"><b>' + esc(a.seasonName || 'Season') + '</b>' +
+        '<span class="pill cy">' + competitionLabel + '</span></div>' +
+        '<div class="tiny muted" style="margin-bottom:8px">' + esc(a.competitionName || a.leagueName || 'UEL') +
+        ' · Archived ' + new Date(a.archivedAt || 0).toLocaleDateString() + '</div>' +
+        '<div class="row" style="gap:7px;flex-wrap:wrap">' +
+        won.map(w => '<span class="pill li">' + (w.icon || '🏆') + ' ' + esc(w.title) +
+          (w.detail ? ' · ' + esc(w.detail) : '') + '</span>').join('') +
+        '</div></section>';
+    }).join('') : '<div class="card muted small">No archived awards recorded for this player yet. Player awards are saved when an admin archives the completed season.</div>'}
 
     <div class="section-title" style="margin-top:16px">Compare With</div>
     <div class="field-row">
@@ -7213,9 +7276,16 @@ async function archiveSeason(){
     };
   });
 
+  const competitionMode = app.state.competitionMode === 'tournament' ? 'tournament' : 'league';
+  const completedTournamentNames = (app.state.tournaments || []).filter(t => t.completed).map(t => t.name).filter(Boolean);
+  const competitionName = competitionMode === 'tournament'
+    ? (completedTournamentNames.length === 1 ? completedTournamentNames[0] : 'Tournament')
+    : (app.state.leagueName || 'League');
+  const playerAwards = capturePlayerAwardWinners();
   const archive = {
     id: uuid(),
     leagueName: app.state.leagueName, seasonName: app.state.seasonName,
+    competitionMode, competitionName, playerAwards,
     archivedAt: Date.now(),
     champion: table[0] ? table[0].name : null,
     standings: table.map(r => ({ name: r.name, mp:r.mp, w:r.w, d:r.d, l:r.l, gf:r.gf, ga:r.ga, gd:r.gd, pts:r.pts, value:r.value })),
