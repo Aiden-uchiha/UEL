@@ -589,15 +589,9 @@ function legRegionOptions(selected){
     '<option value="asia" '+(region==='asia'?'selected':'')+'>Asia</option>';
 }
 function renderLeagueLogo(){
-  const logo=String((app.state&&app.state.leagueLogo)||'').trim();
-  if(logo&&isImageUrl(logo)){
-    // A remote logo can disappear or reject hotlinking. Never let the browser's
-    // broken-image alt text spill outside the circular badge into the title.
-    return '<img src="'+esc(logo)+'" alt="" aria-hidden="true" loading="eager" decoding="async" referrerpolicy="no-referrer" onerror="this.onerror=null;this.replaceWith(document.createTextNode(\'👑\'));">';
-  }
-  return esc(logo||'👑');
+  const logo="https://cdn.discordapp.com/attachments/1567155067843514459/1577812415263801435/uel-logo-transparent.png?ex=6b11ebd2&is=6b109a52&hm=47dde9e4e3b3f8217894fde0f507613ff22670fb963468fc824f4b65d78f9ef5";
+  return '<img src="'+esc(logo)+'" alt="UEL logo" aria-hidden="true" loading="eager" decoding="async" referrerpolicy="no-referrer" onerror="this.onerror=null;this.replaceWith(document.createTextNode(\'UEL\'));">';
 }
-
 function teamLogo(team, size){
   size = Number(size) || 26;
   const cls = 'tlogo' + (size >= 38 ? ' lg' : (size <= 20 ? ' sm' : ''));
