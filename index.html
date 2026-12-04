@@ -1879,7 +1879,15 @@ function ballonDor(){
   const playIds = leaders('assists');
   const gloveIds = leaders('saves');
   const defenderIds = leaders('tackles');
-  const regionalLeaders=regionalBestPlayerLeaders(st,R);
+
+  /* Hidden regional awards must not contribute their bonus to Ballon d'Or. */
+  const disabledAwards = (app.state.settings && Array.isArray(app.state.settings.disabledAwards))
+    ? app.state.settings.disabledAwards : [];
+  const europeRegionalEnabled = !disabledAwards.includes('regional-europe');
+  const asiaRegionalEnabled = !disabledAwards.includes('regional-asia');
+  const regionalLeaders = (europeRegionalEnabled || asiaRegionalEnabled)
+    ? regionalBestPlayerLeaders(st,R)
+    : {europe:new Set(),asia:new Set()};
   const regionalBonus=Math.max(0,Number(R.regionalBestBonus)||0);
   const oma = oneManArmy();
   const omaMaximum = Object.keys(oma).reduce((m, pid) => Math.max(m, Number(oma[pid]) || 0), 0);
@@ -1910,12 +1918,12 @@ function ballonDor(){
       (gloveIds.has(p.id) ? Number(R.topSavesBonus) : 0) +
       (defenderIds.has(p.id) ? Number(R.topTacklesBonus) : 0) +
       (omaLeaders.has(p.id) ? Number(R.oneManArmy) : 0) +
-      (regionalLeaders.europe.has(p.id) ? regionalBonus : 0) +
-      (regionalLeaders.asia.has(p.id) ? regionalBonus : 0) +
+      (europeRegionalEnabled && regionalLeaders.europe.has(p.id) ? regionalBonus : 0) +
+      (asiaRegionalEnabled && regionalLeaders.asia.has(p.id) ? regionalBonus : 0) +
       (getHypeCount(p.id) * Number(R.hype));
     const regionalAwards=[];
-    if(regionalLeaders.europe.has(p.id))regionalAwards.push('Europe');
-    if(regionalLeaders.asia.has(p.id))regionalAwards.push('Asia');
+    if(europeRegionalEnabled && regionalLeaders.europe.has(p.id))regionalAwards.push('Europe');
+    if(asiaRegionalEnabled && regionalLeaders.asia.has(p.id))regionalAwards.push('Asia');
     return { player:p, pts, s, rank, teamBonus, hypeCount:getHypeCount(p.id), regionalAwards, regionalBestPoints:regionalAwards.length*regionalBonus };
   });
   rows.sort((a,b) => b.pts - a.pts || a.player.name.localeCompare(b.player.name));
