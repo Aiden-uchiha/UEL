@@ -1444,14 +1444,9 @@ async function saveState(opts){
       const existing=await collection.get(),batch=app.db.batch();
       batch.set(collection.doc('state'),packed.core);
       Object.keys(packed.docs).forEach(id=>batch.set(collection.doc(id),packed.docs[id]));
-      const keep=new Set(Object.keys(packed.docs));
-      existing.docs.forEach(doc=>{
-        if((doc.id.startsWith(CLOUD_CHUNK_PREFIX)||doc.id.startsWith(CLOUD_LARGE_PREFIX))&&!keep.has(doc.id))batch.delete(doc.ref);
-      });
-      const obsoleteCount=existing.docs.filter(doc=>
-        (doc.id.startsWith(CLOUD_CHUNK_PREFIX)||doc.id.startsWith(CLOUD_LARGE_PREFIX))&&!keep.has(doc.id)
-      ).length;
-      if(Object.keys(packed.docs).length+obsoleteCount+1>450)
+      /* Preserve unreferenced recovery documents. They are harmless to reads and
+         must not be deleted until their contents have been independently verified. */
+      if(Object.keys(packed.docs).length+1>450)
         throw new Error('The league has too many separate data chunks for one safe cloud save.');
       await batch.commit();cloudSaved=true;app._cloudSaveError=null;
     }catch(e){
@@ -1614,22 +1609,36 @@ function initFirebase(){
         toast('🛡️ Cloud data still needs recovery. No cloud data was overwritten.','err');
         return;
       }
-      const hasOrphans = Array.isArray(app._cloudOrphanDocs) && app._cloudOrphanDocs.length > 0;
-      app._cloudRecoveryBlocked = hasOrphans || app._cloudAutoRecovered;
+      const needsCloudRepack = !!app._cloudAutoRecovered;
+      app._cloudRecoveryBlocked = false;
       app._cloudLoaded = true;
-      app._cloudError = app._cloudAutoRecovered
-        ? (app._cloudError||'League records were reconstructed from orphaned chunks. Confirm the cloud restore after reviewing.')
-        : hasOrphans
-          ? 'League data loaded, but '+app._cloudOrphanDocs.length+' unreferenced storage document(s) remain.'
-          : null;
+      app._cloudError = null;
       app.state = cloudState;
-      $('#cloudBadge').textContent = app._cloudRecoveryBlocked ? 'RECOVERED' : 'CLOUD';
-      $('#cloudBadge').className = app._cloudRecoveryBlocked ? 'cloud-badge off' : 'cloud-badge on';
-      $('#cloudBadge').title = app._cloudRecoveryBlocked ? 'Recovered data is loaded. Confirm cloud restore before editing.' : '';
+      $('#cloudBadge').textContent = 'CLOUD';
+      $('#cloudBadge').className = 'cloud-badge on';
+      $('#cloudBadge').title = 'Cloud database connected. Unreferenced recovery documents are preserved.';
       const didMigrate=migrate();
-      if(didMigrate){
+      if(didMigrate || needsCloudRepack){
         resetUndoHistory();
-        saveState({silent:true,force:true});
+        /* Repack the verified visible league into the normal state/chunk layout.
+           Old orphan documents are deliberately retained by saveState. */
+        app._cloudAutoRecovered = false;
+        saveState({silent:true,force:true}).then(saved=>{
+          if(!saved){
+            app._cloudRecoveryBlocked=true;
+            app._cloudAutoRecovered=needsCloudRepack;
+            app._cloudError='The league is visible, but the automatic cloud repack did not complete. Existing cloud documents were preserved.';
+            $('#cloudBadge').textContent='RECOVERED';
+            $('#cloudBadge').className='cloud-badge off';
+            render();
+          }else{
+            app._cloudRecoveryBlocked=false;
+            app._cloudError=null;
+            $('#cloudBadge').textContent='CLOUD';
+            $('#cloudBadge').className='cloud-badge on';
+            render();
+          }
+        });
       }else{
         const incomingUndo=captureUndoData();
         if(!app._undoReady||JSON.stringify(incomingUndo)!==JSON.stringify(app._undoBaseline))resetUndoHistory();
