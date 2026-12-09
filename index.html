@@ -721,7 +721,7 @@ const app = {
   _hypeDocs: {}, _hypeCounts: {}, _hypedPlayerIds: {}, _activePlayerProfileId: null,
   _predictionCounts: {}, _predictionVotes: {}, _predictionVotesReady: false, _predictionReady: false, _predictionSubmitting: {}, _predictionVoteUnsub: null,
   _undoStack: [], _undoBaseline: null, _undoReady: false, _undoApplying: false,
-  _remoteLogs: null, _cloudRecoveryBlocked: false, _cloudOrphanDocs: [], _cloudSnapshotBackup: null
+  _remoteLogs: null, _cloudRecoveryBlocked: false, _cloudOrphanDocs: [], _cloudSnapshotBackup: null, _cloudAutoRecovered: false
 };
 window.app = app;
 const econ = () => app.state.settings.economy;
@@ -1286,6 +1286,62 @@ function stateHasLeagueRecords(state){
   });
 }
 
+function recoverCloudStateFromAllChunks(snapshot, core){
+  const byId = new Map(snapshot.docs.map(d => [d.id,d]));
+  const groups = new Map();
+  snapshot.docs.forEach(doc=>{
+    if(!doc.id.startsWith(CLOUD_CHUNK_PREFIX))return;
+    const suffix=doc.id.slice(CLOUD_CHUNK_PREFIX.length);
+    const match=suffix.match(/^(.*)_(\\d+)$/);
+    if(!match)return;
+    const field=match[1], index=Number(match[2]);
+    if(!groups.has(field))groups.set(field,[]);
+    groups.get(field).push({index,doc});
+  });
+  let recoveredFields=0, recoveredItems=0;
+  groups.forEach((parts,field)=>{
+    parts.sort((a,b)=>a.index-b.index);
+    const values=[];
+    parts.forEach(({doc})=>{
+      const data=doc.data()||{};
+      if(!Array.isArray(data.items))throw new Error('Recovery found an invalid chunk: '+doc.id);
+      data.items.forEach(item=>{
+        if(item&&typeof item==='object'&&item[CLOUD_LARGE_MARKER]!==undefined){
+          const recordId=String(item[CLOUD_LARGE_MARKER]);
+          const segments=[];
+          snapshot.docs.forEach(segmentDoc=>{
+            if(!segmentDoc.id.startsWith(CLOUD_LARGE_PREFIX+field+'_'+recordId+'_'))return;
+            const segmentData=segmentDoc.data()||{};
+            const part=Number(segmentData.part);
+            if(Number.isInteger(part)&&part>=0)segments[part]=String(segmentData.data||'');
+          });
+          const meta=(core._uelStorage&&core._uelStorage.largeRecords||{})[recordId];
+          const count=Number(meta&&meta.parts)||segments.length;
+          if(!count||segments.slice(0,count).some(x=>typeof x!=='string'))throw new Error('Recovery is missing part(s) of large record '+recordId+' in '+field);
+          values.push(JSON.parse(segments.slice(0,count).join('')));
+        }else if(typeof item==='string'){
+          try{values.push(JSON.parse(item));}
+          catch(e){values.push(item);}
+        }else values.push(item);
+      });
+    });
+    if(values.length && (!Array.isArray(core[field])||!core[field].length)){
+      core[field]=values;
+      recoveredFields++;
+      recoveredItems+=values.length;
+    }
+  });
+  if(core.__uel_league_matches||core.__uel_league_fixtures||core.__uel_league_tournaments||
+     core.__uel_tournament_matches||core.__uel_tournament_fixtures||core.__uel_tournament_tournaments){
+    core.competitions={
+      league:{matches:core.__uel_league_matches||[],fixtures:core.__uel_league_fixtures||[],tournaments:core.__uel_league_tournaments||[]},
+      tournament:{matches:core.__uel_tournament_matches||[],fixtures:core.__uel_tournament_fixtures||[],tournaments:core.__uel_tournament_tournaments||[]}
+    };
+    ['__uel_league_matches','__uel_league_fixtures','__uel_league_tournaments','__uel_tournament_matches','__uel_tournament_fixtures','__uel_tournament_tournaments'].forEach(k=>delete core[k]);
+  }
+  return {state:hydrate(core),fields:recoveredFields,items:recoveredItems};
+}
+
 function stateFromCloudSnapshot(snapshot){
   const byId = new Map(snapshot.docs.map(d => [d.id,d]));
   const stateDoc = byId.get('state');
@@ -1530,28 +1586,46 @@ function initFirebase(){
       /* This is an established shared league. Treat any completely empty cloud snapshot,
          even one with no state document, as a recovery condition rather than a fresh install. */
       if(!stateHasLeagueRecords(cloudState)){
+        try{
+          const recoveryCore = snapshot.docs.find(d=>d.id==='state') ? (snapshot.docs.find(d=>d.id==='state').data()||{}) : {};
+          delete recoveryCore._uelStorage;
+          const recovered = recoverCloudStateFromAllChunks(snapshot,recoveryCore);
+          if(stateHasLeagueRecords(recovered.state)){
+            cloudState=recovered.state;
+            app._cloudAutoRecovered=true;
+            app._cloudError='Recovered '+recovered.items+' record(s) from '+recovered.fields+' previously unreferenced chunk field(s). Review the league, then confirm the cloud restore.';
+            console.warn('UEL automatic chunk recovery:',app._cloudError);
+          }
+        }catch(recoveryError){
+          console.error('UEL automatic chunk recovery failed:',recoveryError);
+          app._cloudError='Automatic chunk recovery could not safely decode every record: '+(recoveryError.message||recoveryError);
+        }
+      }
+      if(!stateHasLeagueRecords(cloudState)){
         app._cloudRecoveryBlocked=true;
         app._cloudLoaded=true;
-        app._cloudError='The cloud snapshot contains no teams, players, matches, fixtures, tournaments, or archives. Cloud saving is disabled to protect possible recovery data.';
+        app._cloudError=app._cloudError||'The cloud snapshot contains no recoverable league records. Cloud saving remains blocked to protect possible recovery data.';
         if(!stateHasLeagueRecords(app.state))app.state=cloudState;
         $('#cloudBadge').textContent='RECOVERY';
         $('#cloudBadge').className='cloud-badge off';
-        $('#cloudBadge').title='Cloud state appears empty. Saving is blocked to protect data.';
-        console.error('UEL recovery protection: empty saved cloud state rejected.');
+        $('#cloudBadge').title='Cloud state needs manual recovery. Saving is blocked.';
+        console.error('UEL recovery protection: no league records reconstructed.');
         render();
-        toast('🛡️ Cloud state appears empty. UEL has blocked saves to protect your data.','err');
+        toast('🛡️ Cloud data still needs recovery. No cloud data was overwritten.','err');
         return;
       }
       const hasOrphans = Array.isArray(app._cloudOrphanDocs) && app._cloudOrphanDocs.length > 0;
-      app._cloudRecoveryBlocked = hasOrphans;
+      app._cloudRecoveryBlocked = hasOrphans || app._cloudAutoRecovered;
       app._cloudLoaded = true;
-      app._cloudError = hasOrphans
-        ? 'League data loaded from its referenced chunks, but '+app._cloudOrphanDocs.length+' unreferenced storage document(s) remain. Cloud saving is paused so they cannot be deleted.'
-        : null;
+      app._cloudError = app._cloudAutoRecovered
+        ? (app._cloudError||'League records were reconstructed from orphaned chunks. Confirm the cloud restore after reviewing.')
+        : hasOrphans
+          ? 'League data loaded, but '+app._cloudOrphanDocs.length+' unreferenced storage document(s) remain.'
+          : null;
       app.state = cloudState;
-      $('#cloudBadge').textContent = hasOrphans ? 'RECOVERY' : 'CLOUD';
-      $('#cloudBadge').className = hasOrphans ? 'cloud-badge off' : 'cloud-badge on';
-      $('#cloudBadge').title = hasOrphans ? 'League loaded in read-only recovery mode; orphaned data is preserved.' : '';
+      $('#cloudBadge').textContent = app._cloudRecoveryBlocked ? 'RECOVERED' : 'CLOUD';
+      $('#cloudBadge').className = app._cloudRecoveryBlocked ? 'cloud-badge off' : 'cloud-badge on';
+      $('#cloudBadge').title = app._cloudRecoveryBlocked ? 'Recovered data is loaded. Confirm cloud restore before editing.' : '';
       const didMigrate=migrate();
       if(didMigrate){
         resetUndoHistory();
@@ -4561,7 +4635,7 @@ function render(){
   try { out = fn(); }
   catch(e){ console.error(e); out = `<div class="empty"><span class="big">💥</span>Render error: ${esc(e.message)}</div>`; }
   const recoveryNotice=app._cloudRecoveryBlocked
-    ? '<div class="empty" style="margin:10px 14px 18px;border-color:rgba(255,213,61,.55)"><b>🛡️ UEL RECOVERY MODE — CLOUD SAVES PAUSED</b><p class="muted">The league loaded from all chunks referenced by the main state. '+(app._cloudOrphanDocs||[]).length+' extra storage document(s) were found and are being preserved separately. Do not reset, clear browser storage, or make league edits until these documents are reviewed.</p><p class="tiny muted">'+esc(app._cloudError||'Cloud recovery required')+'</p><div class="row" style="gap:8px;justify-content:center;flex-wrap:wrap;margin-top:10px"><button class="btn sm gold" data-act="cloud:backup">⬇️ Download full cloud backup</button><button class="btn sm" data-act="cloud:orphans">⬇️ Download orphan chunks</button></div></div>'
+    ? '<div class="empty" style="margin:8px 12px;padding:12px;border-color:rgba(255,213,61,.4)"><b>🛡️ UEL DATA RECOVERED — RESTORE REQUIRED</b><p class="tiny muted">'+esc(app._cloudError||'Cloud saving is paused until the recovered data is restored.')+'</p><div class="row" style="gap:8px;justify-content:center;flex-wrap:wrap;margin-top:8px"><button class="btn sm gold" data-act="cloud:restore">☁️ Restore recovered league to cloud</button><button class="btn sm" data-act="cloud:backup">Backup</button></div></div>'
     : '';
   $('#view').innerHTML = recoveryNotice + out;
   if (ARCHIVE_MODE) $('#view [data-act="award:share"]').forEach(el => el.remove());
@@ -5563,6 +5637,31 @@ document.addEventListener('click', async e => {
   const id = el.dataset.id;
   if (ARCHIVE_MODE && !ARCHIVE_ACTS.has(act)) return;
 
+  if (act === 'cloud:restore'){
+    if(!app.isAdmin)return toast('Admin access is required to restore the league.','err');
+    if(!app._cloudLoaded||!stateHasLeagueRecords(app.state))return toast('No verified league records are loaded. Cloud was not changed.','err');
+    if(!confirm('Restore the reconstructed league to Firestore? This will replace the current state and obsolete chunk documents with the recovered league data. The downloaded backup remains your safety copy.'))return;
+    app._cloudRecoveryBlocked=false;
+    app._cloudError=null;
+    const restored=await saveState({silent:false});
+    if(!restored){
+      app._cloudRecoveryBlocked=true;
+      app._cloudError='Cloud restore failed. The original Firestore documents were not confirmed as replaced; keep the backup and check the connection.';
+      $('#cloudBadge').textContent='RECOVERED';
+      $('#cloudBadge').className='cloud-badge off';
+      render();
+      return;
+    }
+    app._cloudAutoRecovered=false;
+    app._cloudOrphanDocs=[];
+    app._cloudError=null;
+    $('#cloudBadge').textContent='CLOUD';
+    $('#cloudBadge').className='cloud-badge on';
+    toast('UEL league restored to Firestore successfully.','ok');
+    resetUndoHistory();
+    render();
+    return;
+  }
   if (act === 'cloud:backup' || act === 'cloud:orphans'){
     if(!app.isAdmin)return toast('Admin access is required to export recovery data.','err');
     const docs = act === 'cloud:orphans' ? (app._cloudOrphanDocs || []) : (app._cloudSnapshotBackup || []);
