@@ -721,7 +721,7 @@ const app = {
   _hypeDocs: {}, _hypeCounts: {}, _hypedPlayerIds: {}, _activePlayerProfileId: null,
   _predictionCounts: {}, _predictionVotes: {}, _predictionVotesReady: false, _predictionReady: false, _predictionSubmitting: {}, _predictionVoteUnsub: null,
   _undoStack: [], _undoBaseline: null, _undoReady: false, _undoApplying: false,
-  _remoteLogs: null, _cloudRecoveryBlocked: false
+  _remoteLogs: null, _cloudRecoveryBlocked: false, _cloudOrphanDocs: [], _cloudSnapshotBackup: null
 };
 window.app = app;
 const econ = () => app.state.settings.economy;
@@ -1313,11 +1313,12 @@ function stateFromCloudSnapshot(snapshot){
         expectedStorageDocs.add(CLOUD_LARGE_PREFIX+meta.field+'_'+recordId+'_'+part);
       }
     });
-    snapshot.docs.forEach(doc=>{
-      if((doc.id.startsWith(CLOUD_CHUNK_PREFIX)||doc.id.startsWith(CLOUD_LARGE_PREFIX))&&!expectedStorageDocs.has(doc.id)){
-        throw new Error('Unreferenced league data document found: '+doc.id+'. Loading was stopped to protect recoverable data.');
-      }
-    });
+    /* Keep unknown storage documents as recovery candidates instead of hiding the
+       entire league. Cloud writes remain blocked until the orphaned documents are
+       exported and explicitly reconciled. */
+    app._cloudOrphanDocs = snapshot.docs
+      .filter(doc => (doc.id.startsWith(CLOUD_CHUNK_PREFIX)||doc.id.startsWith(CLOUD_LARGE_PREFIX))&&!expectedStorageDocs.has(doc.id))
+      .map(doc => ({ id:doc.id, data:doc.data() || {} }));
   }
   if (!storage || ![2,3,4].includes(storage.version)) {
     if (hasOrphanedStorageDocs) {
@@ -1513,6 +1514,8 @@ function initFirebase(){
       const firstCloudSnapshot = !app._cloudLoaded;
       if (snapshot.metadata && snapshot.metadata.hasPendingWrites) return;
       if (app._suppress) return;
+      /* Hold an untouched copy of every cloud document in memory for recovery export. */
+      app._cloudSnapshotBackup = snapshot.docs.map(doc => ({ id:doc.id, data:doc.data() || {} }));
       let cloudState;
       try {
         cloudState=stateFromCloudSnapshot(snapshot);
@@ -1539,10 +1542,16 @@ function initFirebase(){
         toast('🛡️ Cloud state appears empty. UEL has blocked saves to protect your data.','err');
         return;
       }
-      app._cloudRecoveryBlocked=false;
-      app._cloudLoaded=true;app._cloudError=null;app.state=cloudState;
-      $('#cloudBadge').textContent='CLOUD';
-      $('#cloudBadge').className='cloud-badge on';
+      const hasOrphans = Array.isArray(app._cloudOrphanDocs) && app._cloudOrphanDocs.length > 0;
+      app._cloudRecoveryBlocked = hasOrphans;
+      app._cloudLoaded = true;
+      app._cloudError = hasOrphans
+        ? 'League data loaded from its referenced chunks, but '+app._cloudOrphanDocs.length+' unreferenced storage document(s) remain. Cloud saving is paused so they cannot be deleted.'
+        : null;
+      app.state = cloudState;
+      $('#cloudBadge').textContent = hasOrphans ? 'RECOVERY' : 'CLOUD';
+      $('#cloudBadge').className = hasOrphans ? 'cloud-badge off' : 'cloud-badge on';
+      $('#cloudBadge').title = hasOrphans ? 'League loaded in read-only recovery mode; orphaned data is preserved.' : '';
       const didMigrate=migrate();
       if(didMigrate){
         resetUndoHistory();
@@ -4552,7 +4561,7 @@ function render(){
   try { out = fn(); }
   catch(e){ console.error(e); out = `<div class="empty"><span class="big">💥</span>Render error: ${esc(e.message)}</div>`; }
   const recoveryNotice=app._cloudRecoveryBlocked
-    ? '<div class="empty" style="margin:10px 14px 18px;border-color:rgba(255,213,61,.55)"><b>🛡️ CLOUD RECOVERY PROTECTION</b><p class="muted">The saved cloud state appears empty. UEL is blocking all league saves to avoid overwriting possible recovery data. A local copy is shown here if one exists. Do not reset or create replacement data yet.</p><p class="tiny muted">'+esc(app._cloudError||'Cloud recovery required')+'</p></div>'
+    ? '<div class="empty" style="margin:10px 14px 18px;border-color:rgba(255,213,61,.55)"><b>🛡️ UEL RECOVERY MODE — CLOUD SAVES PAUSED</b><p class="muted">The league loaded from all chunks referenced by the main state. '+(app._cloudOrphanDocs||[]).length+' extra storage document(s) were found and are being preserved separately. Do not reset, clear browser storage, or make league edits until these documents are reviewed.</p><p class="tiny muted">'+esc(app._cloudError||'Cloud recovery required')+'</p><div class="row" style="gap:8px;justify-content:center;flex-wrap:wrap;margin-top:10px"><button class="btn sm gold" data-act="cloud:backup">⬇️ Download full cloud backup</button><button class="btn sm" data-act="cloud:orphans">⬇️ Download orphan chunks</button></div></div>'
     : '';
   $('#view').innerHTML = recoveryNotice + out;
   if (ARCHIVE_MODE) $('#view [data-act="award:share"]').forEach(el => el.remove());
@@ -5554,6 +5563,21 @@ document.addEventListener('click', async e => {
   const id = el.dataset.id;
   if (ARCHIVE_MODE && !ARCHIVE_ACTS.has(act)) return;
 
+  if (act === 'cloud:backup' || act === 'cloud:orphans'){
+    if(!app.isAdmin)return toast('Admin access is required to export recovery data.','err');
+    const docs = act === 'cloud:orphans' ? (app._cloudOrphanDocs || []) : (app._cloudSnapshotBackup || []);
+    if(!docs.length)return toast('No recovery documents are available to export yet.','err');
+    const payload = { exportedAt:new Date().toISOString(), collection:'usl', documents:docs };
+    const blob = new Blob([JSON.stringify(payload,null,2)],{type:'application/json'});
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href=url;
+    a.download=act === 'cloud:orphans' ? 'UEL-orphaned-cloud-documents.json' : 'UEL-full-cloud-backup.json';
+    document.body.appendChild(a);a.click();a.remove();
+    setTimeout(()=>URL.revokeObjectURL(url),1000);
+    toast('Recovery export downloaded. No cloud data was changed.','ok');
+    return;
+  }
   if (act === 'undo'){ await undoLastChange(); return; }
   if (act === 'goto'){ go(el.dataset.view); return; }
   if (act === 'competition:mode'){ switchCompetitionMode(el.dataset.mode); return; }
