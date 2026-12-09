@@ -1447,7 +1447,7 @@ function updateUndoButton(){
   if(!button)return;
   const visible=!ARCHIVE_MODE&&!!app.isAdmin&&!!app._undoReady;
   button.style.display=visible?'inline-flex':'none';
-  button.disabled=!visible||!app._undoStack.length||(firebaseReady&&app.db&&!app._cloudLoaded);
+  button.disabled=!visible||!app._undoStack.length||app._cloudRecoveryBlocked||!!app._cloudError||(firebaseReady&&app.db&&!app._cloudLoaded);
   const count=$('#undoCount');
   if(count)count.textContent=app._undoStack.length+'/10';
   button.title=app._undoStack.length
@@ -1456,6 +1456,7 @@ function updateUndoButton(){
 }
 async function undoLastChange(){
   if(ARCHIVE_MODE||!app.isAdmin)return;
+  if(app._cloudRecoveryBlocked||app._cloudError)return toast('Cloud recovery is active. Undo is disabled to protect your league data.','err');
   if(firebaseReady&&app.db&&!app._cloudLoaded)return toast('Cloud data is still loading. Undo is temporarily unavailable.','err');
   if(!app._undoStack.length)return toast('There are no saved changes to undo.','err');
   const current=JSON.parse(JSON.stringify(app.state));
