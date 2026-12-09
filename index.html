@@ -1277,11 +1277,24 @@ function splitStateForCloud(source){
 function stateFromCloudSnapshot(snapshot){
   const byId = new Map(snapshot.docs.map(d => [d.id,d]));
   const stateDoc = byId.get('state');
-  if (!stateDoc) return hydrate(null);
+  const hasOrphanedStorageDocs = snapshot.docs.some(d =>
+    d.id.startsWith(CLOUD_CHUNK_PREFIX) || d.id.startsWith(CLOUD_LARGE_PREFIX)
+  );
+  if (!stateDoc) {
+    if (hasOrphanedStorageDocs) {
+      throw new Error('The main cloud state document is missing, but league data chunks still exist. Loading was stopped to protect recoverable data.');
+    }
+    return hydrate(null);
+  }
   const core = stateDoc.data() || {};
   const storage = core._uelStorage;
   delete core._uelStorage;
-  if (!storage || ![2,3,4].includes(storage.version)) return hydrate(core);
+  if (!storage || ![2,3,4].includes(storage.version)) {
+    if (hasOrphanedStorageDocs) {
+      throw new Error('Cloud storage metadata is missing or unsupported, but league data chunks still exist. Loading was stopped to protect recoverable data.');
+    }
+    return hydrate(core);
+  }
   Object.keys(storage.fields || {}).forEach(field => {
     const count = Math.max(0, Number(storage.fields[field]) || 0);
     const items = [];
