@@ -1524,11 +1524,12 @@ function initFirebase(){
         toast('☁️ Cloud data could not be loaded completely. Current local data was left untouched.','err');
         return;
       }
-      const hasSavedStateDocument=snapshot.docs.some(d=>d.id==='state');
-      if(hasSavedStateDocument&&!stateHasLeagueRecords(cloudState)){
+      /* This is an established shared league. Treat any completely empty cloud snapshot,
+         even one with no state document, as a recovery condition rather than a fresh install. */
+      if(!stateHasLeagueRecords(cloudState)){
         app._cloudRecoveryBlocked=true;
         app._cloudLoaded=true;
-        app._cloudError='The saved cloud state contains no teams, players, matches, fixtures, tournaments, or archives. Cloud saving is disabled to protect possible recovery data.';
+        app._cloudError='The cloud snapshot contains no teams, players, matches, fixtures, tournaments, or archives. Cloud saving is disabled to protect possible recovery data.';
         if(!stateHasLeagueRecords(app.state))app.state=cloudState;
         $('#cloudBadge').textContent='RECOVERY';
         $('#cloudBadge').className='cloud-badge off';
