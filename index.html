@@ -720,7 +720,8 @@ const app = {
   _hypeReady: false, _hypeError: null, _hypeAuthRequested: false, _hypeAuthPromise: null,
   _hypeDocs: {}, _hypeCounts: {}, _hypedPlayerIds: {}, _activePlayerProfileId: null,
   _predictionCounts: {}, _predictionVotes: {}, _predictionVotesReady: false, _predictionReady: false, _predictionSubmitting: {}, _predictionVoteUnsub: null,
-  _undoStack: [], _undoBaseline: null, _undoReady: false, _undoApplying: false
+  _undoStack: [], _undoBaseline: null, _undoReady: false, _undoApplying: false,
+  _remoteLogs: null, _cloudRecoveryBlocked: false
 };
 window.app = app;
 const econ = () => app.state.settings.economy;
@@ -1274,6 +1275,17 @@ function splitStateForCloud(source){
   return { core, docs };
 }
 
+function stateHasLeagueRecords(state){
+  if(!state)return false;
+  const fields=['teams','players','matches','fixtures','tournaments','archives'];
+  if(fields.some(k=>Array.isArray(state[k])&&state[k].length>0))return true;
+  const competitions=state.competitions||{};
+  return ['league','tournament'].some(mode=>{
+    const part=competitions[mode]||{};
+    return ['matches','fixtures','tournaments'].some(k=>Array.isArray(part[k])&&part[k].length>0);
+  });
+}
+
 function stateFromCloudSnapshot(snapshot){
   const byId = new Map(snapshot.docs.map(d => [d.id,d]));
   const stateDoc = byId.get('state');
@@ -1289,6 +1301,24 @@ function stateFromCloudSnapshot(snapshot){
   const core = stateDoc.data() || {};
   const storage = core._uelStorage;
   delete core._uelStorage;
+  if (storage && [2,3,4].includes(storage.version)) {
+    const expectedStorageDocs = new Set();
+    Object.keys(storage.fields || {}).forEach(field => {
+      const count = Math.max(0, Number(storage.fields[field]) || 0);
+      for(let index=0;index<count;index++) expectedStorageDocs.add(CLOUD_CHUNK_PREFIX+field+'_'+index);
+    });
+    Object.keys(storage.largeRecords || {}).forEach(recordId => {
+      const meta=storage.largeRecords[recordId]||{};
+      for(let part=0;part<(Number(meta.parts)||0);part++){
+        expectedStorageDocs.add(CLOUD_LARGE_PREFIX+meta.field+'_'+recordId+'_'+part);
+      }
+    });
+    snapshot.docs.forEach(doc=>{
+      if((doc.id.startsWith(CLOUD_CHUNK_PREFIX)||doc.id.startsWith(CLOUD_LARGE_PREFIX))&&!expectedStorageDocs.has(doc.id)){
+        throw new Error('Unreferenced league data document found: '+doc.id+'. Loading was stopped to protect recoverable data.');
+      }
+    });
+  }
   if (!storage || ![2,3,4].includes(storage.version)) {
     if (hasOrphanedStorageDocs) {
       throw new Error('Cloud storage metadata is missing or unsupported, but league data chunks still exist. Loading was stopped to protect recoverable data.');
@@ -1337,7 +1367,11 @@ function stateFromCloudSnapshot(snapshot){
 async function saveState(opts){
   if(ARCHIVE_MODE)return true;
   opts=opts||{};
-  if(firebaseReady&&app.db&&!app._cloudLoaded&&!opts.force){
+  if(app._cloudRecoveryBlocked){
+    if(!opts.suppressErrorToast)setTimeout(()=>toast('🛡️ Cloud recovery protection is active. No league changes were saved.','err'),0);
+    return false;
+  }
+  if(firebaseReady&&app.db&&(!app._cloudLoaded||app._cloudError)&&!opts.force){
     if(!opts.suppressErrorToast)setTimeout(()=>toast('⏳ Cloud data is not ready, so this change was not saved. Try again after loading finishes.','err'),0);
     return false;
   }
@@ -1489,7 +1523,24 @@ function initFirebase(){
         toast('☁️ Cloud data could not be loaded completely. Current local data was left untouched.','err');
         return;
       }
+      const hasSavedStateDocument=snapshot.docs.some(d=>d.id==='state');
+      if(hasSavedStateDocument&&!stateHasLeagueRecords(cloudState)){
+        app._cloudRecoveryBlocked=true;
+        app._cloudLoaded=true;
+        app._cloudError='The saved cloud state contains no teams, players, matches, fixtures, tournaments, or archives. Cloud saving is disabled to protect possible recovery data.';
+        if(!stateHasLeagueRecords(app.state))app.state=cloudState;
+        $('#cloudBadge').textContent='RECOVERY';
+        $('#cloudBadge').className='cloud-badge off';
+        $('#cloudBadge').title='Cloud state appears empty. Saving is blocked to protect data.';
+        console.error('UEL recovery protection: empty saved cloud state rejected.');
+        render();
+        toast('🛡️ Cloud state appears empty. UEL has blocked saves to protect your data.','err');
+        return;
+      }
+      app._cloudRecoveryBlocked=false;
       app._cloudLoaded=true;app._cloudError=null;app.state=cloudState;
+      $('#cloudBadge').textContent='CLOUD';
+      $('#cloudBadge').className='cloud-badge on';
       const didMigrate=migrate();
       if(didMigrate){
         resetUndoHistory();
@@ -1506,6 +1557,17 @@ function initFirebase(){
       app._cloudLoaded = true;
       render();
       toast('☁️ Could not read the cloud save: ' + app._cloudError, 'err');
+    });
+
+    /* Admin action history has its own collection. Load it independently so the
+       Logs page can recover entries even when state.logs is empty. */
+    app.db.collection(LOGS_COL).orderBy('ts','desc').limit(200).onSnapshot(snap=>{
+      app._remoteLogs=snap.docs.map(doc=>doc.data()||{}).filter(item=>Number.isFinite(Number(item.ts)));
+      if(app.currentView==='logs')render();
+    },err=>{
+      console.warn('Admin logs could not be loaded:',err);
+      app._remoteLogs=null;
+      if(app.currentView==='logs')render();
     });
 
     /* Public Hype totals live in their own collection, separate from the admin-only league document. */
@@ -4390,7 +4452,13 @@ VIEWS.guide = () => {
 
 VIEWS.logs = () => {
   if (!app.isAdmin) return `<div class="empty"><span class="big">🔒</span>Admin access required.</div>`;
-  const logs = app.state.logs.slice().reverse();
+  const mergedLogs=new Map();
+  (Array.isArray(app.state.logs)?app.state.logs:[]).concat(Array.isArray(app._remoteLogs)?app._remoteLogs:[]).forEach(item=>{
+    if(!item||!Number.isFinite(Number(item.ts)))return;
+    const key=[item.ts,item.email||'',item.action||''].join('|');
+    if(!mergedLogs.has(key))mergedLogs.set(key,item);
+  });
+  const logs=Array.from(mergedLogs.values()).sort((a,b)=>(Number(b.ts)||0)-(Number(a.ts)||0)).slice(0,200);
   let html = `<div class="view-head"><h2><span class="emoji float">🧾</span> Admin Logs</h2>
     <div class="head-actions"><button class="btn sm danger" data-act="logs:clear">🗑️ Clear</button></div></div>`;
   if (!logs.length) return html + `<div class="empty"><span class="big">🧾</span>No admin actions logged yet.</div>`;
@@ -4467,12 +4535,12 @@ function renderNav(){
 }
 
 function render(){
-  if (firebaseReady && !app._cloudLoaded){
-    $('#view').innerHTML = `<div class="empty" style="margin-top:36px"><span class="big">⚽</span><h2>Loading your league…</h2><p class="muted">Connecting to the UEL cloud database. Your league data will appear in a moment.</p></div>`;
+  if (app._cloudError && !app._cloudRecoveryBlocked){
+    $('#view').innerHTML = `<div class="empty" style="margin-top:36px"><span class="big">☁️</span><h2>League data unavailable</h2><p class="muted">The cloud database could not be reached. Please check your connection and reload the page.</p><p class="tiny muted">${esc(app._cloudError)}</p></div>`;
     return;
   }
-  if (app._cloudError){
-    $('#view').innerHTML = `<div class="empty" style="margin-top:36px"><span class="big">☁️</span><h2>League data unavailable</h2><p class="muted">The cloud database could not be reached. Please check your connection and reload the page.</p><p class="tiny muted">${esc(app._cloudError)}</p></div>`;
+  if (firebaseReady && !app._cloudLoaded){
+    $('#view').innerHTML = `<div class="empty" style="margin-top:36px"><span class="big">⚽</span><h2>Loading your league…</h2><p class="muted">Connecting to the UEL cloud database. Your league data will appear in a moment.</p></div>`;
     return;
   }
   rebuildHypeCountMap();
@@ -4481,7 +4549,10 @@ function render(){
   let out;
   try { out = fn(); }
   catch(e){ console.error(e); out = `<div class="empty"><span class="big">💥</span>Render error: ${esc(e.message)}</div>`; }
-  $('#view').innerHTML = out;
+  const recoveryNotice=app._cloudRecoveryBlocked
+    ? '<div class="empty" style="margin:10px 14px 18px;border-color:rgba(255,213,61,.55)"><b>🛡️ CLOUD RECOVERY PROTECTION</b><p class="muted">The saved cloud state appears empty. UEL is blocking all league saves to avoid overwriting possible recovery data. A local copy is shown here if one exists. Do not reset or create replacement data yet.</p><p class="tiny muted">'+esc(app._cloudError||'Cloud recovery required')+'</p></div>'
+    : '';
+  $('#view').innerHTML = recoveryNotice + out;
   if (ARCHIVE_MODE) $('#view [data-act="award:share"]').forEach(el => el.remove());
   if (!ARCHIVE_MODE && app.currentView === 'archive' && !app._archiveViewId) loadPublishedArchives();
 
