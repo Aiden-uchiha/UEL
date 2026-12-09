@@ -520,6 +520,7 @@ tr.leg-total td{font-weight:900;color:var(--gold);background:rgba(255,213,61,.06
       <div class="spacer"></div>
       <a class="discord-header-btn" href="https://discord.gg/GmDqVtmzRA" target="_blank" rel="noopener noreferrer" aria-label="Join the UEL Discord server">💬 Discord</a>
       <span class="cloud-badge" id="cloudBadge">LOCAL</span>
+      <button id="undoBtn" class="btn sm gold" data-act="undo" style="display:none" disabled title="Undo the latest saved admin change. Up to 10 changes are kept until this page is reloaded.">↶ Undo <span id="undoCount">0/10</span></button>
       <span class="pill cy" id="userChip" style="display:none"></span>
     </div>
     <nav class="nav" id="nav"></nav>
@@ -718,7 +719,8 @@ const app = {
   firebaseReady, db: null, auth: null, _draft: null, _suppress: false, _cloudLoaded: false,
   _hypeReady: false, _hypeError: null, _hypeAuthRequested: false, _hypeAuthPromise: null,
   _hypeDocs: {}, _hypeCounts: {}, _hypedPlayerIds: {}, _activePlayerProfileId: null,
-  _predictionCounts: {}, _predictionVotes: {}, _predictionVotesReady: false, _predictionReady: false, _predictionSubmitting: {}, _predictionVoteUnsub: null
+  _predictionCounts: {}, _predictionVotes: {}, _predictionVotesReady: false, _predictionReady: false, _predictionSubmitting: {}, _predictionVoteUnsub: null,
+  _undoStack: [], _undoBaseline: null, _undoReady: false, _undoApplying: false
 };
 window.app = app;
 const econ = () => app.state.settings.economy;
@@ -1361,7 +1363,82 @@ async function saveState(opts){
     }
   }
   setTimeout(()=>{app._suppress=false;},400);
-  return (firebaseReady&&app.db)?cloudSaved:localSaved;
+  const saved=(firebaseReady&&app.db)?cloudSaved:localSaved;
+  if(saved&&app._undoReady){
+    const fresh=captureUndoData();
+    if(app._undoApplying||opts.undo){
+      app._undoBaseline=fresh;
+    }else if(app.isAdmin&&!opts.silent&&!opts.force){
+      if(app._undoBaseline&&JSON.stringify(fresh)!==JSON.stringify(app._undoBaseline)){
+        const logs=Array.isArray(app.state.logs)?app.state.logs:[];
+        const last=logs.length?logs[logs.length-1]:null;
+        const label=last&&last.action?String(last.action):'Saved admin change';
+        app._undoStack.push({data:app._undoBaseline,label});
+        if(app._undoStack.length>10)app._undoStack.shift();
+      }
+      app._undoBaseline=fresh;
+    }
+    updateUndoButton();
+  }
+  return saved;
+}
+
+function captureUndoData(){
+  if(!app.state)return null;
+  const copy=JSON.parse(JSON.stringify(app.state));
+  delete copy.logs;
+  return copy;
+}
+function resetUndoHistory(){
+  app._undoStack=[];
+  app._undoBaseline=captureUndoData();
+  app._undoReady=!!app._undoBaseline;
+  updateUndoButton();
+}
+function updateUndoButton(){
+  const button=$('#undoBtn');
+  if(!button)return;
+  const visible=!ARCHIVE_MODE&&!!app.isAdmin&&!!app._undoReady;
+  button.style.display=visible?'inline-flex':'none';
+  button.disabled=!visible||!app._undoStack.length||(firebaseReady&&app.db&&!app._cloudLoaded);
+  const count=$('#undoCount');
+  if(count)count.textContent=app._undoStack.length+'/10';
+  button.title=app._undoStack.length
+    ?'Undo: '+(app._undoStack[app._undoStack.length-1].label||'last saved change')+'. Up to 10 saved changes are available until this page is reloaded.'
+    :'No saved changes to undo yet. Up to 10 saved changes will be kept in this page session.';
+}
+async function undoLastChange(){
+  if(ARCHIVE_MODE||!app.isAdmin)return;
+  if(firebaseReady&&app.db&&!app._cloudLoaded)return toast('Cloud data is still loading. Undo is temporarily unavailable.','err');
+  if(!app._undoStack.length)return toast('There are no saved changes to undo.','err');
+  const current=JSON.parse(JSON.stringify(app.state));
+  const entry=app._undoStack.pop();
+  try{
+    app.state=hydrate({...entry.data,logs:Array.isArray(current.logs)?current.logs:[]});
+    app._undoApplying=true;
+    await logAdmin('Undo: '+(entry.label||'Saved admin change'));
+    const saved=await saveState({undo:true});
+    app._undoApplying=false;
+    if(!saved){
+      app.state=current;
+      app._undoStack.push(entry);
+      try{localStorage.setItem(LS_KEY,JSON.stringify(app.state));}catch(e){}
+      updateUndoButton();
+      render();
+      return toast('Undo could not be saved to the cloud, so the change was kept as it was.','err');
+    }
+    render();
+    toast('↶ Undid: '+(entry.label||'last saved change'),'ok');
+  }catch(error){
+    app._undoApplying=false;
+    app.state=current;
+    app._undoStack.push(entry);
+    try{localStorage.setItem(LS_KEY,JSON.stringify(app.state));}catch(e){}
+    updateUndoButton();
+    render();
+    console.error('Undo failed:',error);
+    toast('Undo failed: '+(error.message||error),'err');
+  }
 }
 
 async function logAdmin(action, before, after){
@@ -1400,7 +1477,14 @@ function initFirebase(){
         return;
       }
       app._cloudLoaded=true;app._cloudError=null;app.state=cloudState;
-      if (migrate()) saveState({silent:true,force:true});
+      const didMigrate=migrate();
+      if(didMigrate){
+        resetUndoHistory();
+        saveState({silent:true,force:true});
+      }else{
+        const incomingUndo=captureUndoData();
+        if(!app._undoReady||JSON.stringify(incomingUndo)!==JSON.stringify(app._undoBaseline))resetUndoHistory();
+      }
       if (firstCloudSnapshot && location.hash) applyHashRoute();
       else render();
     }, err => {
@@ -4342,6 +4426,7 @@ function renderNav(){
     html += '<button class="navbtn admin" data-act="competition:mode" data-mode="'+(mode==='league'?'tournament':'league')+'">⇄ Switch to '+(mode==='league'?'Tournament':'League')+'</button>';
   }
   nav.innerHTML = html;
+  updateUndoButton();
   const brandLogo=$('#brandLogo');
   brandLogo.innerHTML=renderLeagueLogo();
   brandLogo.classList.toggle('editable',!!app.isAdmin&&!ARCHIVE_MODE);
@@ -5365,6 +5450,15 @@ function matchFormBody(){
   return html;
 }
 
+document.addEventListener('keydown',e=>{
+  if(!(e.ctrlKey||e.metaKey)||e.key.toLowerCase()!=='z'||e.shiftKey||e.altKey)return;
+  const target=e.target;
+  if(target&&target.closest&&target.closest('input,textarea,select,[contenteditable="true"]'))return;
+  if(!app.isAdmin||!app._undoStack.length)return;
+  e.preventDefault();
+  undoLastChange();
+});
+
 document.addEventListener('click', async e => {
   if (e.target.classList && e.target.classList.contains('modal-back')){ closeModal(); return; }
 
@@ -5374,6 +5468,7 @@ document.addEventListener('click', async e => {
   const id = el.dataset.id;
   if (ARCHIVE_MODE && !ARCHIVE_ACTS.has(act)) return;
 
+  if (act === 'undo'){ await undoLastChange(); return; }
   if (act === 'goto'){ go(el.dataset.view); return; }
   if (act === 'competition:mode'){ switchCompetitionMode(el.dataset.mode); return; }
   if (act === 'modal:close'){ closeModal(); return; }
@@ -7394,6 +7489,7 @@ async function archiveSeason(){
 
 (function boot(){
   loadLocal();
+  if(!firebaseReady&&!ARCHIVE_MODE)resetUndoHistory();
   if (ARCHIVE_MODE){
     const discord = document.querySelector('.discord-header-btn');
     if (discord) discord.remove();
