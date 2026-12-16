@@ -1298,7 +1298,7 @@ function stateHasLeagueRecords(state){
   const fields=['teams','players','matches','fixtures','tournaments','archives'];
   if(fields.some(k=>Array.isArray(state[k])&&state[k].length>0))return true;
   const competitions=state.competitions||{};
-  return ['league','tournament'].some(mode=>{
+  return ['league','tournament','champions'].some(mode=>{
     const part=competitions[mode]||{};
     return ['matches','fixtures','tournaments'].some(k=>Array.isArray(part[k])&&part[k].length>0);
   });
@@ -1431,12 +1431,14 @@ function stateFromCloudSnapshot(snapshot){
     core[field] = items;
   });
   if(core.__uel_league_matches||core.__uel_league_fixtures||core.__uel_league_tournaments||
-     core.__uel_tournament_matches||core.__uel_tournament_fixtures||core.__uel_tournament_tournaments){
+     core.__uel_tournament_matches||core.__uel_tournament_fixtures||core.__uel_tournament_tournaments||
+     core.__uel_champions_matches||core.__uel_champions_fixtures||core.__uel_champions_tournaments){
     core.competitions={
       league:{matches:core.__uel_league_matches||[],fixtures:core.__uel_league_fixtures||[],tournaments:core.__uel_league_tournaments||[]},
-      tournament:{matches:core.__uel_tournament_matches||[],fixtures:core.__uel_tournament_fixtures||[],tournaments:core.__uel_tournament_tournaments||[]}
+      tournament:{matches:core.__uel_tournament_matches||[],fixtures:core.__uel_tournament_fixtures||[],tournaments:core.__uel_tournament_tournaments||[]},
+      champions:{matches:core.__uel_champions_matches||[],fixtures:core.__uel_champions_fixtures||[],tournaments:core.__uel_champions_tournaments||[]}
     };
-    ['__uel_league_matches','__uel_league_fixtures','__uel_league_tournaments','__uel_tournament_matches','__uel_tournament_fixtures','__uel_tournament_tournaments'].forEach(k=>delete core[k]);
+    ['__uel_league_matches','__uel_league_fixtures','__uel_league_tournaments','__uel_tournament_matches','__uel_tournament_fixtures','__uel_tournament_tournaments','__uel_champions_matches','__uel_champions_fixtures','__uel_champions_tournaments'].forEach(k=>delete core[k]);
   }
   return hydrate(core);
 }
@@ -2601,7 +2603,7 @@ function applyMatchToState(m,fixture){
   const E=econ(),agg=matchAggregate(m);
   const A=app.state.teams.find(t=>t.id===m.teamAId);
   const B=app.state.teams.find(t=>t.id===m.teamBId);
-  const isCupMatch=isTournamentMatch(m)||!!(fixture&&fixture.tournamentId);
+  const isCupMatch=isTournamentMatch(m)||!!(fixture&&(fixture.tournamentId||fixture.championsLeagueId));
   m.economyApplied=!isCupMatch;
   if(app.state.competitionMode==='league'&&!isCupMatch&&A&&B){
     if(agg.res==='A'){
@@ -4503,8 +4505,8 @@ function teamOfTheSeason(){
 
 
 function capturePlayerAwardWinners(){
-  const mode = app.state.competitionMode === 'tournament' ? 'tournament' : 'league';
-  const teamTitle = mode === 'tournament' ? 'Team of the Tournament' : 'Team of the Season';
+  const mode = app.state.competitionMode === 'tournament' ? 'tournament' : app.state.competitionMode==='champions'?'champions':'league';
+  const teamTitle = mode === 'tournament' ? 'Team of the Tournament' : mode==='champions'?'Team of the Champions League':'Team of the Season';
   const winners = [];
   const addWinner = (playerId,key,title,icon,detail,value) => {
     const player=playerById(playerId);
@@ -4609,7 +4611,7 @@ VIEWS.awards = () => {
 
   return `<div class="view-head"><h2><span class="emoji wig">🎖️</span> Awards</h2></div>
   ${ballonPodium}
-  <div class="section-title">Team of the ${app.state.competitionMode==='tournament'?'Tournament':'Season'}</div>
+  <div class="section-title">Team of the ${app.state.competitionMode==='tournament'?'Tournament':app.state.competitionMode==='champions'?'Champions League':'Season'}</div>
   <div class="tos-grid">${tos.map(tosCard).join('')}</div>
   <div class="section-title">Team Awards</div>
   <div class="grid g3">${teamAwards.map(card).join('')}</div>
@@ -6754,6 +6756,7 @@ document.addEventListener('click', async e => {
     const f = fixtureById(m.fixtureId) || {
       id: m.fixtureId || uuid(), teamAId:m.teamAId, teamBId:m.teamBId, legs: legCount(m) || 1, round:'', competition:'League'
     };
+    if(f.championsLeagueId&&championsLeaguePlayedDownstream(f))return toast('🔒 This Champions League result is locked after a later round has been generated.','err');
     if(guardTournamentDownstreamEdit(f))return;
     app._draft = buildMatchDraft(f, m);
     openModal('✏️ Edit Match', matchFormBody(),
@@ -6818,7 +6821,7 @@ document.addEventListener('click', async e => {
     navigateToRoute('matchdetail/' + encodeURIComponent(app._matchViewId) + (tab === 'lineups' ? '/lineups' : ''));
     return;
   }
-  if (act === 'match:back'){ go('fixtures'); return; }
+  if (act === 'match:back'){ go(app.state.competitionMode==='champions'?'champions':'fixtures'); return; }
 
   if (act === 'champions:create'){
     if(!app.isAdmin)return;
@@ -6922,8 +6925,10 @@ document.addEventListener('click', async e => {
     const t=getActiveChampionsLeague();
     if(!t||t.id!==id)return;
     if(!confirm('Delete this Champions League competition and all its fixtures/results? League and Tournament data are not affected.'))return;
-    const linked=new Set(championsLeagueFixtures(t).map(f=>f.id));
-    app.state.matches=app.state.matches.filter(m=>!linked.has(m.fixtureId));
+    const linkedFixtures=championsLeagueFixtures(t);
+    const linked=new Set(linkedFixtures.map(f=>f.id));
+    const linkedMatches=new Set(linkedFixtures.map(f=>f.matchId).filter(Boolean));
+    app.state.matches=app.state.matches.filter(m=>!linked.has(m.fixtureId)&&!linkedMatches.has(m.id));
     app.state.fixtures=app.state.fixtures.filter(f=>f.championsLeagueId!==t.id);
     app.state.tournaments=app.state.tournaments.filter(x=>x.id!==t.id);
     await logAdmin('Deleted Champions League '+t.name);
@@ -8037,10 +8042,11 @@ async function archiveSeason(){
     };
   });
 
-  const competitionMode = app.state.competitionMode === 'tournament' ? 'tournament' : 'league';
+  const competitionMode = app.state.competitionMode === 'tournament' ? 'tournament' : app.state.competitionMode==='champions'?'champions':'league';
   const completedTournamentNames = (app.state.tournaments || []).filter(t => t.completed).map(t => t.name).filter(Boolean);
   const competitionName = competitionMode === 'tournament'
     ? (completedTournamentNames.length === 1 ? completedTournamentNames[0] : 'Tournament')
+    : competitionMode==='champions' ? ((getActiveChampionsLeague()&&getActiveChampionsLeague().name)||'Champions League')
     : (app.state.leagueName || 'League');
   const playerAwards = capturePlayerAwardWinners();
   const archive = {
