@@ -6820,6 +6820,117 @@ document.addEventListener('click', async e => {
   }
   if (act === 'match:back'){ go('fixtures'); return; }
 
+  if (act === 'champions:create'){
+    if(!app.isAdmin)return;
+    if(app.state.competitionMode!=='champions')return toast('Switch to Champions League Mode first.','err');
+    if(getActiveChampionsLeague())return toast('A Champions League already exists for this season.','err');
+    if(app.state.teams.length<12)return toast('The Champions League needs at least 12 registered teams.','err');
+    openChampionsLeagueCreator();
+    return;
+  }
+  if (act === 'champions:create:save'){
+    if(!app.isAdmin)return;
+    const ids=$('#ucl_team_picker input:checked').map(el=>el.value);
+    if(ids.length!==12||new Set(ids).size!==12)return toast('Select exactly 12 different teams.','err');
+    const name=($('#ucl_name')?.value||'UEFA Champions League').trim()||'UEFA Champions League';
+    const created=createChampionsLeague(name,ids);
+    await logAdmin('Created '+name+' with 12 teams and 36 league-phase fixtures');
+    const saved=await saveState({suppressErrorToast:true});
+    closeModal();app.currentView='champions';render();
+    toast(saved?'🏆 Champions League created: 36 fixtures, six per team.':'Champions League created locally, but the cloud save failed.',saved?'ok':'err');
+    return;
+  }
+  if (act === 'champions:manual:open'){
+    if(!app.isAdmin)return;
+    const t=getActiveChampionsLeague();
+    if(t)openChampionsMatchdayEditor(t,Number(el.dataset.matchday));
+    return;
+  }
+  if (act === 'champions:manual:fixture'){
+    if(!app.isAdmin)return;
+    const f=fixtureById(id),t=getActiveChampionsLeague();
+    if(!f||!t||f.championsLeagueId!==t.id||f.played)return;
+    openChampionsMatchdayEditor(t,Number(f.matchday));
+    return;
+  }
+  if (act === 'champions:manual:save'){
+    if(!app.isAdmin)return;
+    const t=getActiveChampionsLeague(),day=Number(el.dataset.matchday);
+    if(!t||t.id!==id)return;
+    const fixtures=championsLeagueFixtures(t,'ucl-league').filter(f=>Number(f.matchday)===day).sort((a,b)=>(a.order||0)-(b.order||0));
+    if(fixtures.length!==6||fixtures.some(f=>f.played))return toast('This matchday can no longer be edited.','err');
+    const pairs=fixtures.map((f,i)=>[$('#ucl_md_'+i+'_a')?.value,$('#ucl_md_'+i+'_b')?.value]);
+    const slots=pairs.flat();
+    if(slots.some(x=>!x)||new Set(slots).size!==12||!slots.every(x=>t.teams.includes(x)))return toast('Every team must appear exactly once in this matchday.','err');
+    if(pairs.some(([a,b])=>a===b))return toast('A team cannot play itself.','err');
+    const otherPairs=new Set(championsLeagueFixtures(t,'ucl-league').filter(f=>Number(f.matchday)!==day).map(f=>[f.teamAId,f.teamBId].sort().join('|')));
+    const keys=pairs.map(pair=>pair.slice().sort().join('|'));
+    if(new Set(keys).size!==6||keys.some(key=>otherPairs.has(key)))return toast('Every team must face six different opponents. This edit repeats an opponent.','err');
+    fixtures.forEach((f,i)=>{f.teamAId=pairs[i][0];f.teamBId=pairs[i][1];});
+    t.scheduleMode='manual';
+    await logAdmin('Manually edited Champions League Matchday '+day+' opponents');
+    await saveState();closeModal();render();toast('✅ Matchday opponents updated.','ok');
+    return;
+  }
+  if (act === 'champions:reshuffle'){
+    if(!app.isAdmin)return;
+    const t=getActiveChampionsLeague();
+    if(!t||t.phase!=='league'||championsLeagueFixtures(t).some(f=>f.played))return toast('The schedule can only be regenerated before any match is played.','err');
+    if(!confirm('Generate a new random six-matchday schedule? All 36 unplayed league-phase fixtures will be replaced.'))return;
+    app.state.fixtures=app.state.fixtures.filter(f=>f.championsLeagueId!==t.id);
+    const rounds=shuffleList(roundRobinRounds(shuffleList(t.teams))).slice(0,6);
+    rounds.forEach((pairs,ri)=>shuffleList(pairs).forEach(([teamAId,teamBId],pi)=>app.state.fixtures.push({
+      id:uuid(),teamAId,teamBId,competition:'UEFA Champions League',round:'Matchday '+(ri+1),matchday:ri+1,date:'',legs:1,played:false,stage:'ucl-league',championsLeagueId:t.id,order:pi
+    })));
+    t.scheduleMode='random';
+    await logAdmin('Regenerated Champions League random schedule');
+    await saveState();render();toast('🔀 New six-matchday draw generated.','ok');
+    return;
+  }
+  if (act === 'champions:advance'){
+    if(!app.isAdmin)return;
+    const t=getActiveChampionsLeague();
+    if(!t||t.id!==id)return;
+    const before=t.phase,changed=progressChampionsLeague(t.id);
+    if(!changed)return toast('The current stage is not complete yet, or a knockout draw needs a winner selected.','err');
+    await logAdmin('Advanced Champions League from '+before+' to '+t.phase);
+    await saveState();render();toast('➡️ Champions League advanced to '+t.phase+'.','ok');
+    return;
+  }
+  if (act === 'champions:resolve'){
+    if(!app.isAdmin)return;
+    const f=fixtureById(id);
+    if(!f||!f.played||!f.championsLeagueId)return;
+    const m=f.matchId?matchById(f.matchId):null,agg=m?matchAggregate(m):null;
+    if(!agg||!agg.legs.length||agg.a!==agg.b)return toast('Only a played draw can be resolved here.','err');
+    openChampionsDrawResolver(f);
+    return;
+  }
+  if (act === 'champions:resolve:save'){
+    if(!app.isAdmin)return;
+    const f=fixtureById(id),winner=$('#ucl_winner')?.value;
+    if(!f||!winner||![f.teamAId,f.teamBId].includes(winner))return toast('Choose one of the two teams.','err');
+    f.uclWinnerId=winner;
+    const changed=progressChampionsLeague(f.championsLeagueId);
+    await logAdmin('Resolved tied Champions League match in favour of '+(teamById(winner)?.name||'team'));
+    await saveState();closeModal();render();
+    toast(changed?'✅ Winner confirmed and the next stage was generated.':'✅ Winner confirmed.','ok');
+    return;
+  }
+  if (act === 'champions:delete'){
+    if(!app.isAdmin)return;
+    const t=getActiveChampionsLeague();
+    if(!t||t.id!==id)return;
+    if(!confirm('Delete this Champions League competition and all its fixtures/results? League and Tournament data are not affected.'))return;
+    const linked=new Set(championsLeagueFixtures(t).map(f=>f.id));
+    app.state.matches=app.state.matches.filter(m=>!linked.has(m.fixtureId));
+    app.state.fixtures=app.state.fixtures.filter(f=>f.championsLeagueId!==t.id);
+    app.state.tournaments=app.state.tournaments.filter(x=>x.id!==t.id);
+    await logAdmin('Deleted Champions League '+t.name);
+    await saveState();render();toast('Champions League deleted. Other competition modes are untouched.','ok');
+    return;
+  }
+
   if (act === 'tournament:create'){
     if (!app.isAdmin) return;
     if(app.state.competitionMode!=='tournament')return toast('Switch to Tournament Mode first.','err');
