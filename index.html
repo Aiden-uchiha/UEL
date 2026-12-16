@@ -589,9 +589,11 @@ function legRegionOptions(selected){
     '<option value="europe" '+(region==='europe'?'selected':'')+'>Europe</option>'+
     '<option value="asia" '+(region==='asia'?'selected':'')+'>Asia</option>';
 }
+const UEL_DEFAULT_LOGO_URL = "https://cdn.discordapp.com/attachments/1567155067843514459/1577812415263801435/uel-logo-transparent.png?ex=6b23b812&is=6b226692&hm=b14fb7c1be1a19ec8b9934ffc122234c4de012c5c94ccb9bc76872faa4f299a1&";
 function renderLeagueLogo(){
-  const logo="https://cdn.discordapp.com/attachments/1567155067843514459/1577812415263801435/uel-logo-transparent.png?ex=6b11ebd2&is=6b109a52&hm=47dde9e4e3b3f8217894fde0f507613ff22670fb963468fc824f4b65d78f9ef5";
-  return '<img src="'+esc(logo)+'" alt="UEL logo" aria-hidden="true" loading="eager" decoding="async" referrerpolicy="no-referrer" onerror="this.onerror=null;this.replaceWith(document.createTextNode(\'UEL\'));">';
+  const logo=String((app.state&&app.state.leagueLogo)||UEL_DEFAULT_LOGO_URL).trim();
+  if(isImageUrl(logo))return '<img src="'+esc(logo)+'" alt="UEL logo" aria-hidden="true" loading="eager" decoding="async" referrerpolicy="no-referrer" onerror="this.onerror=null;this.replaceWith(document.createTextNode(\'UEL\'));">';
+  return '<span aria-hidden="true">'+esc(logo||'UEL')+'</span>';
 }
 function teamLogo(team, size){
   size = Number(size) || 26;
@@ -600,7 +602,10 @@ function teamLogo(team, size){
   const name  = (team && team.name) || '';
   const logo  = (team && team.logo) ? String(team.logo).trim() : '';
   const style = `width:${size}px;height:${size}px;border-color:${esc(color)};font-size:${Math.round(size * 0.56)}px;`;
-  if (logo && isImageUrl(logo)) return `<span class="${cls}" style="${style}"><img src="${esc(logo)}" alt="${esc(name)}" loading="lazy"></span>`;
+  if (logo && isImageUrl(logo)){
+    const fallback=name.trim().charAt(0).toUpperCase()||'🛡️';
+    return `<span class="${cls}" style="${style}"><img src="${esc(logo)}" alt="${esc(name)}" loading="lazy" data-fallback="${esc(fallback)}" onerror="this.onerror=null;this.parentElement.textContent=this.dataset.fallback||'🛡️';"></span>`;
+  }
   if (logo) return `<span class="${cls}" style="${style}color:${esc(color)}">${esc(logo)}</span>`;
   const letter = name ? name.trim().charAt(0).toUpperCase() : '';
   return `<span class="${cls}" style="${style}color:${esc(color)}">${letter ? esc(letter) : '🛡️'}</span>`;
@@ -685,13 +690,13 @@ const AWARD_EMOJI_URLS = {
 /*EMOJI-URLS-END*/
 function awardEmoji(key, fallback){
   const url = ARCHIVE_MODE ? ((ARCHIVE.assets && ARCHIVE.assets.awardEmoji && ARCHIVE.assets.awardEmoji[key]) || '') : AWARD_EMOJI_URLS[key];
-  return url ? `<img class="award-custom-icon" src="${url}" alt="${esc(fallback || key)}" crossorigin="anonymous" loading="lazy">` : (fallback || '🏅');
+  return url ? `<img class="award-custom-icon" src="${esc(url)}" alt="${esc(fallback || key)}" crossorigin="anonymous" loading="lazy" data-fallback="${esc(fallback || '🏅')}" onerror="this.onerror=null;this.replaceWith(document.createTextNode(this.dataset.fallback||'🏅'));">` : (fallback || '🏅');
 }
 
 function defaultState(){
   return {
     leagueName: 'My League',
-    leagueLogo: '',
+    leagueLogo: UEL_DEFAULT_LOGO_URL,
     seasonName: '2026 Season',
     hypeCycleId: uuid(),
     competitionMode: 'league',
@@ -766,6 +771,7 @@ function switchCompetitionMode(mode){
 function hydrate(raw){
   const d = defaultState();
   const s = Object.assign({}, d, raw || {});
+  if(!String(s.leagueLogo||'').trim())s.leagueLogo=UEL_DEFAULT_LOGO_URL;
   s.settings = Object.assign({}, d.settings, (raw && raw.settings) || {});
   const re = (raw && raw.settings && raw.settings.economy) || {};
   s.settings.economy = Object.assign({}, d.settings.economy, re);
@@ -5733,12 +5739,12 @@ document.addEventListener('click', async e => {
   }
   if (act === 'logo:remove'){
     if(!app.isAdmin||ARCHIVE_MODE)return;
-    app.state.leagueLogo='';
-    logAdmin('Removed league logo');
+    app.state.leagueLogo=UEL_DEFAULT_LOGO_URL;
+    logAdmin('Restored default UEL logo');
     await saveState();
     closeModal();
     render();
-    toast('✅ Default crown restored.','ok');
+    toast('✅ Default UEL logo restored.','ok');
     return;
   }
 
