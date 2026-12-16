@@ -5872,6 +5872,7 @@ function matchFormBody(){
   const f = fixtureById(d.fixtureId);
   const A = teamById(f.teamAId), B = teamById(f.teamBId);
   const leg = d.leg;
+  const isChampionsLeague=!!f.championsLeagueId;
 
   let html = `<div class="row" style="margin-bottom:6px">
     ${teamTag(A, 24)}<span class="muted">vs</span>${teamTag(B, 24)}
@@ -5890,7 +5891,7 @@ function matchFormBody(){
     </tr>`;
   }
   html += `</tbody></table></div>`;
-  html += '<div class="section-title" style="margin-top:12px">🌍 Region for Each Leg</div><div class="field-row">' + d.legRegions.map((region,i)=>'<div><label class="fl">Leg '+(i+1)+'</label><select data-mfield="region" data-leg="'+i+'">'+legRegionOptions(region)+'</select></div>').join('') + '</div>';
+  if(!isChampionsLeague)html += '<div class="section-title" style="margin-top:12px">🌍 Region for Each Leg</div><div class="field-row">' + d.legRegions.map((region,i)=>'<div><label class="fl">Leg '+(i+1)+'</label><select data-mfield="region" data-leg="'+i+'">'+legRegionOptions(region)+'</select></div>').join('') + '</div>';
   html += `<div class="section-title" style="margin-top:16px">Player Stats — Leg ${leg}</div>
   <div class="legtab">${Array.from({length:d.legs},(_,i) =>
     `<button class="${d.leg===i+1?'on':''}" data-act="matchleg" data-leg="${i+1}">Leg ${i+1}</button>`).join('')}</div>`;
@@ -7343,7 +7344,7 @@ async function saveMatch(){
   for(let i=0;i<d.legs;i++){
     const score=d.scores[i]||{};
     const complete=score.a!==''&&score.a!==null&&score.a!==undefined&&score.b!==''&&score.b!==null&&score.b!==undefined;
-    if(complete&&!normalizeLegRegion(d.legRegions&&d.legRegions[i]))return toast('🌍 Choose Europe or Asia for Leg '+(i+1),'err');
+    if(!f.championsLeagueId&&complete&&!normalizeLegRegion(d.legRegions&&d.legRegions[i]))return toast('🌍 Choose Europe or Asia for Leg '+(i+1),'err');
   }
   if(f.tournamentId&&completeLegs<tournamentMinimum)
     return toast('⚠️ This tournament match needs '+tournamentMinimum+' completed legs before it can be saved','err');
