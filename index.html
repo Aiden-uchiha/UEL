@@ -3157,7 +3157,7 @@ function createChampionsLeague(name,teamIds){
   return t;
 }
 function ensureChampionsLeagueAutoStart(){
-  if(app.state.competitionMode!=='champions'||getActiveChampionsLeague())return false;
+  if(ARCHIVE_MODE||app._cloudRecoveryBlocked||app.state.competitionMode!=='champions'||getActiveChampionsLeague())return false;
   if(app.state.teams.length<12)return false;
   const teams=app.state.teams.slice(0,12);
   if(teams.length!==12)return false;
@@ -3319,13 +3319,6 @@ function championsLeagueFixtureCard(f){
   return '<article class="tour-match-card"><div class="tour-match-meta"><span>'+esc(f.round||'Champions League')+'</span><span>'+(f.played?'FINISHED':'UPCOMING')+' · 1 LEG</span></div>'+
     '<div class="tour-match-teams"><div>'+teamSide(A,34)+'</div><b class="tour-match-score">'+score+'</b><div>'+teamSide(B,34,true)+'</div></div>'+
     winnerLabel+'<div class="tour-match-actions">'+actions+'</div></article>';
-}
-function openChampionsLeagueCreator(){
-  const selected=app.state.teams.slice(0,12).map(t=>t.id);
-  const html='<label class="fl">Competition name</label><input id="ucl_name" maxlength="80" value="UEFA Champions League">'+
-    '<p class="hint">Select exactly 12 teams. UEL generates six random matchdays first. You can also manually edit any matchday before its first result.</p>'+
-    '<div class="grid g2" id="ucl_team_picker">'+app.state.teams.map(t=>'<label class="checkrow"><input type="checkbox" value="'+esc(t.id)+'" '+(selected.includes(t.id)?'checked':'')+'><span>'+teamLogo(t,22)+' '+esc(t.name)+'</span></label>').join('')+'</div>';
-  openModal('🏆 Create Champions League',html,'<button class="btn lime" data-act="champions:create:save">Create 6-match league phase</button><button class="btn" data-act="modal:close">Cancel</button>');
 }
 function openChampionsMatchdayEditor(t,matchday){
   const fixtures=championsLeagueFixtures(t,'ucl-league').filter(f=>Number(f.matchday)===Number(matchday)).sort((a,b)=>(a.order||0)-(b.order||0));
@@ -4907,7 +4900,7 @@ function renderNav(){
         '<button class="navbtn admin mode-option '+(current===mode?'active':'')+'" data-act="competition:mode" data-mode="'+mode+'" aria-pressed="'+(current===mode?'true':'false')+'"><span class="emoji">'+icon+'</span>'+label+'</button>'
       ).join('');
   }
-  nav.innerHTML = html;  nav.innerHTML = html;
+  nav.innerHTML = html;
   updateUndoButton();
   const brandLogo=$('#brandLogo');
   brandLogo.innerHTML=renderLeagueLogo();
@@ -4945,6 +4938,14 @@ function render(){
   if (firebaseReady && !app._cloudLoaded){
     $('#view').innerHTML = `<div class="empty" style="margin-top:36px"><span class="big">⚽</span><h2>Loading your league…</h2><p class="muted">Connecting to the UEL cloud database. Your league data will appear in a moment.</p></div>`;
     return;
+  }
+  if(!ARCHIVE_MODE&&app.state.competitionMode==='champions'){
+    const autoStarted=ensureChampionsLeagueAutoStart();
+    if(autoStarted){
+      saveState({silent:true,suppressErrorToast:true}).then(saved=>{
+        if(!saved)toast('Champions League was generated locally, but cloud save failed. Check the cloud status before refreshing.','err');
+      });
+    }
   }
   rebuildHypeCountMap();
   renderNav();
@@ -6912,21 +6913,6 @@ document.addEventListener('click', async e => {
     await saveState();closeModal();render();toast('✅ Matchday opponents updated.','ok');
     return;
   }
-  if (act === 'champions:reshuffle'){
-    if(!app.isAdmin)return;
-    const t=getActiveChampionsLeague();
-    if(!t||t.phase!=='league'||championsLeagueFixtures(t).some(f=>f.played))return toast('The schedule can only be regenerated before any match is played.','err');
-    if(!confirm('Generate a new random six-matchday schedule? All 36 unplayed league-phase fixtures will be replaced.'))return;
-    app.state.fixtures=app.state.fixtures.filter(f=>f.championsLeagueId!==t.id);
-    const rounds=shuffleList(roundRobinRounds(shuffleList(t.teams))).slice(0,6);
-    rounds.forEach((pairs,ri)=>shuffleList(pairs).forEach(([teamAId,teamBId],pi)=>app.state.fixtures.push({
-      id:uuid(),teamAId,teamBId,competition:'UEFA Champions League',round:'Matchday '+(ri+1),matchday:ri+1,date:'',legs:1,played:false,stage:'ucl-league',championsLeagueId:t.id,order:pi
-    })));
-    t.scheduleMode='random';
-    await logAdmin('Regenerated Champions League random schedule');
-    await saveState();render();toast('🔀 New six-matchday draw generated.','ok');
-    return;
-  }
   if (act === 'champions:resolve'){
     if(!app.isAdmin)return;
     const f=fixtureById(id);
@@ -7399,6 +7385,8 @@ async function saveMatch(){
   }
   f.legs = d.legs;
 
+  if(f.championsLeagueId&&d.legs!==1)return toast('Champions League matches are single-match ties. Only one leg is allowed.','err');
+  if(isEdit&&f.championsLeagueId&&championsLeaguePlayedDownstream(f))return toast('This Champions League match is locked because a later round has already been generated.','err');
   if (isEdit){
     const old = matchById(d.matchId);
     if (old){
