@@ -740,33 +740,39 @@ function normalizeCompetitionData(data){
   const d=data||{};
   return {matches:Array.isArray(d.matches)?d.matches.slice():[],fixtures:Array.isArray(d.fixtures)?d.fixtures.slice():[],tournaments:Array.isArray(d.tournaments)?d.tournaments.slice():[]};
 }
+function normalizeCompetitionMode(mode){
+  return ['league','tournament','champions'].includes(mode)?mode:'league';
+}
+function emptyCompetitionData(){return {matches:[],fixtures:[],tournaments:[]};}
 function snapshotActiveCompetition(state){
   if(!state)return;
-  state.competitions=state.competitions||{league:{matches:[],fixtures:[],tournaments:[]},tournament:{matches:[],fixtures:[],tournaments:[]}};
-  const mode=state.competitionMode==='tournament'?'tournament':'league';
+  state.competitions=state.competitions||{league:emptyCompetitionData(),tournament:emptyCompetitionData(),champions:emptyCompetitionData()};
+  ['league','tournament','champions'].forEach(mode=>{state.competitions[mode]=normalizeCompetitionData(state.competitions[mode]);});
+  const mode=normalizeCompetitionMode(state.competitionMode);
   state.competitions[mode]={matches:(state.matches||[]).slice(),fixtures:(state.fixtures||[]).slice(),tournaments:(state.tournaments||[]).slice()};
   (state.teams||[]).forEach(team=>{
-    team.competitionValues=team.competitionValues||{league:team.value||0,tournament:team.value||0};
+    team.competitionValues=Object.assign({league:Number(team.value)||0,tournament:Number(team.value)||0,champions:Number(team.value)||0},team.competitionValues||{});
     team.competitionValues[mode]=Number(team.value)||0;
   });
 }
 function switchCompetitionMode(mode){
   if(!app.isAdmin)return toast('Only an admin can change the competition mode.','err');
-  if(mode!=='league'&&mode!=='tournament')return;
+  if(!['league','tournament','champions'].includes(mode))return;
   if(mode===app.state.competitionMode)return;
   snapshotActiveCompetition(app.state);
   const next=normalizeCompetitionData(app.state.competitions[mode]);
   app.state.teams.forEach(team=>{
-    team.competitionValues=team.competitionValues||{league:Number(team.value)||0,tournament:Number(team.value)||0};
+    team.competitionValues=Object.assign({league:Number(team.value)||0,tournament:Number(team.value)||0,champions:Number(team.value)||0},team.competitionValues||{});
     team.competitionValues[mode]=Number(team.competitionValues[mode]!==undefined?team.competitionValues[mode]:team.value)||0;
     team.value=team.competitionValues[mode];
   });
   app.state.competitionMode=mode;
   app.state.matches=next.matches;app.state.fixtures=next.fixtures;app.state.tournaments=next.tournaments;
-  app.currentView=mode==='league'?'standings':'fixtures';app._tourId=null;app._tourTab='matchdays';
+  app.currentView=mode==='league'?'standings':mode==='champions'?'champions':'fixtures';app._tourId=null;app._tourTab='matchdays';
   const activeTournament=mode==='tournament'?getActiveTournament():null;
   app._tourViewId=activeTournament?activeTournament.id:null;
-  saveState().then(ok=>{render();toast(ok?'Competition mode changed to '+(mode==='league'?'League':'Tournament')+'.':'Mode changed locally, but cloud save failed. Do not reload until connection is restored.',ok?'ok':'err');});
+  const modeName=mode==='league'?'League':mode==='tournament'?'Tournament':'Champions League';
+  saveState().then(ok=>{render();toast(ok?'Competition mode changed to '+modeName+'.':'Mode changed locally, but cloud save failed. Do not reload until connection is restored.',ok?'ok':'err');});
 }
 function hydrate(raw){
   const d = defaultState();
@@ -797,23 +803,29 @@ function hydrate(raw){
   if (raw && !raw.hypeCycleId) s._needsHypeCyclePersist = true;
   if (!Array.isArray(s.settings.disabledAwards)) s.settings.disabledAwards = [];
   ['teams','players','matches','fixtures','tournaments','archives','logs','guide'].forEach(k => { if (!Array.isArray(s[k])) s[k] = []; });
-  const mode=raw&&raw.competitionMode==='tournament'?'tournament':'league';
+  const mode=normalizeCompetitionMode(raw&&raw.competitionMode);
   if(raw&&raw.competitions&&raw.competitions.league&&raw.competitions.tournament){
-    s.competitions={league:normalizeCompetitionData(raw.competitions.league),tournament:normalizeCompetitionData(raw.competitions.tournament)};
+    s.competitions={
+      league:normalizeCompetitionData(raw.competitions.league),
+      tournament:normalizeCompetitionData(raw.competitions.tournament),
+      champions:normalizeCompetitionData(raw.competitions.champions)
+    };
   }else{
     const tf=new Set(s.fixtures.filter(f=>f.tournamentId).map(f=>f.id));
     s.competitions={
       league:{matches:s.matches.filter(m=>!m.tournamentId&&!tf.has(m.fixtureId)),fixtures:s.fixtures.filter(f=>!f.tournamentId),tournaments:[]},
-      tournament:{matches:s.matches.filter(m=>m.tournamentId||tf.has(m.fixtureId)),fixtures:s.fixtures.filter(f=>!!f.tournamentId),tournaments:s.tournaments.slice()}
+      tournament:{matches:s.matches.filter(m=>m.tournamentId||tf.has(m.fixtureId)),fixtures:s.fixtures.filter(f=>!!f.tournamentId),tournaments:s.tournaments.slice()},
+      champions:emptyCompetitionData()
     };
     s._needsCompetitionPersist=true;
   }
   s.competitionMode=mode;
   s.teams.forEach(team=>{
     const base=Number(team.value)||0;
-    team.competitionValues=team.competitionValues||{league:base,tournament:base};
+    team.competitionValues=Object.assign({league:base,tournament:base,champions:base},team.competitionValues||{});
     if(team.competitionValues.league===undefined)team.competitionValues.league=base;
     if(team.competitionValues.tournament===undefined)team.competitionValues.tournament=base;
+    if(team.competitionValues.champions===undefined)team.competitionValues.champions=base;
     team.value=Number(team.competitionValues[mode])||0;
   });
   const active=s.competitions[mode];
@@ -1219,7 +1231,7 @@ function splitStateForCloud(source){
   /* Flatten competition arrays into normal chunked fields so Firestore never
      has to hold the full two-mode history inside its 1 MiB state document. */
   if(core.competitions){
-    ['league','tournament'].forEach(mode=>{
+    ['league','tournament','champions'].forEach(mode=>{
       const data=core.competitions[mode]||{};
       ['matches','fixtures','tournaments'].forEach(kind=>{
         core['__uel_'+mode+'_'+kind]=Array.isArray(data[kind])?data[kind]:[];
@@ -1338,12 +1350,14 @@ function recoverCloudStateFromAllChunks(snapshot, core){
     }
   });
   if(core.__uel_league_matches||core.__uel_league_fixtures||core.__uel_league_tournaments||
-     core.__uel_tournament_matches||core.__uel_tournament_fixtures||core.__uel_tournament_tournaments){
+     core.__uel_tournament_matches||core.__uel_tournament_fixtures||core.__uel_tournament_tournaments||
+     core.__uel_champions_matches||core.__uel_champions_fixtures||core.__uel_champions_tournaments){
     core.competitions={
       league:{matches:core.__uel_league_matches||[],fixtures:core.__uel_league_fixtures||[],tournaments:core.__uel_league_tournaments||[]},
-      tournament:{matches:core.__uel_tournament_matches||[],fixtures:core.__uel_tournament_fixtures||[],tournaments:core.__uel_tournament_tournaments||[]}
+      tournament:{matches:core.__uel_tournament_matches||[],fixtures:core.__uel_tournament_fixtures||[],tournaments:core.__uel_tournament_tournaments||[]},
+      champions:{matches:core.__uel_champions_matches||[],fixtures:core.__uel_champions_fixtures||[],tournaments:core.__uel_champions_tournaments||[]}
     };
-    ['__uel_league_matches','__uel_league_fixtures','__uel_league_tournaments','__uel_tournament_matches','__uel_tournament_fixtures','__uel_tournament_tournaments'].forEach(k=>delete core[k]);
+    ['__uel_league_matches','__uel_league_fixtures','__uel_league_tournaments','__uel_tournament_matches','__uel_tournament_fixtures','__uel_tournament_tournaments','__uel_champions_matches','__uel_champions_fixtures','__uel_champions_tournaments'].forEach(k=>delete core[k]);
   }
   return {state:hydrate(core),fields:recoveredFields,items:recoveredItems};
 }
