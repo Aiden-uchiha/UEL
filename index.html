@@ -6766,6 +6766,7 @@ document.addEventListener('click', async e => {
     if (!app.isAdmin) return;
     const f = fixtureById(id), m = f && f.matchId ? matchById(f.matchId) : null;
     if (!f || !m) return toast('⚠️ Match result not found', 'err');
+    if(f.championsLeagueId)return toast('Champions League fixtures are single-match ties; extra legs are disabled.','err');
     if(f.championsLeagueId&&championsLeaguePlayedDownstream(f))return toast('🔒 This Champions League result is locked after a later round has been generated.','err');
     if(guardTournamentDownstreamEdit(f))return;
     const isFinal = f.stage === 'ko' && String(f.round || '').toLowerCase() === 'final';
@@ -8035,7 +8036,8 @@ async function loadPublishedArchives(){
 
 async function archiveSeason(){
   const st = computePlayerStats();
-  const table = standingsSorted();
+  const activeChampionsLeague=app.state.competitionMode==='champions'?getActiveChampionsLeague():null;
+  const table = activeChampionsLeague?championsLeagueStandings(activeChampionsLeague):standingsSorted();
   const bd = ballonDor().slice(0, 5);
 
   const topPlayers = app.state.players.map(p => ({
