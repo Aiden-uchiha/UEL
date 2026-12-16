@@ -3158,8 +3158,45 @@ function championsLeagueFixtures(t,stage){
   return app.state.fixtures.filter(f=>f.championsLeagueId===t.id&&(!stage||f.stage===stage));
 }
 function championsLeagueStandings(t){
-  const all=standingsSorted();
-  return t.teams.map(id=>all.find(row=>row.id===id)).filter(Boolean);
+  /* Once the league phase ends, keep its standings frozen. Playoff and knockout
+     scores must never change the seeds used for the quarter-finals. */
+  if(Array.isArray(t.leagueTable)&&t.leagueTable.length===12){
+    return t.leagueTable.slice().sort((a,b)=>a.position-b.position).map(row=>({
+      id:row.teamId,name:row.name||(teamById(row.teamId)&&teamById(row.teamId).name)||'Unknown team',
+      color:(teamById(row.teamId)&&teamById(row.teamId).color)||'var(--dim)',
+      value:Number(row.value)||0,mp:Number(row.mp)||0,w:Number(row.w)||0,d:Number(row.d)||0,l:Number(row.l)||0,
+      gf:Number(row.gf)||0,ga:Number(row.ga)||0,gd:Number(row.gd)||0,pts:Number(row.pts)||0,
+      form:Array.isArray(row.form)?row.form.slice():[]
+    }));
+  }
+  const rows=new Map(t.teams.map(id=>{
+    const team=teamById(id);
+    return [id,{id,name:team?team.name:'Unknown team',color:team?team.color:'var(--dim)',value:team?Number(team.value)||0:0,
+      mp:0,w:0,d:0,l:0,gf:0,ga:0,gd:0,pts:0,form:[]}];
+  }));
+  const leagueMatches=app.state.matches.filter(match=>{
+    const fixture=match.fixtureId?fixtureById(match.fixtureId):null;
+    return !!(fixture&&fixture.championsLeagueId===t.id&&fixture.stage==='ucl-league');
+  }).slice().sort((a,b)=>(a.timestamp||0)-(b.timestamp||0));
+  leagueMatches.forEach(match=>{
+    const aggregate=matchAggregate(match);
+    if(!aggregate.legs.length)return;
+    const home=rows.get(match.teamAId),away=rows.get(match.teamBId);
+    if(!home||!away)return;
+    home.mp++;away.mp++;
+    home.gf+=aggregate.a;home.ga+=aggregate.b;
+    away.gf+=aggregate.b;away.ga+=aggregate.a;
+    if(aggregate.a>aggregate.b){
+      home.w++;away.l++;home.pts+=3;home.form.push('W');away.form.push('L');
+    }else if(aggregate.b>aggregate.a){
+      away.w++;home.l++;away.pts+=3;away.form.push('W');home.form.push('L');
+    }else{
+      home.d++;away.d++;home.pts++;away.pts++;home.form.push('D');away.form.push('D');
+    }
+  });
+  const table=Array.from(rows.values());
+  table.forEach(row=>row.gd=row.gf-row.ga);
+  return table.sort((a,b)=>b.pts-a.pts||b.gd-a.gd||b.gf-a.gf||a.name.localeCompare(b.name));
 }
 function championsLeagueWinner(f){
   if(!f||!f.played)return null;
@@ -3189,7 +3226,10 @@ function progressChampionsLeague(id){
     if(!championsLeagueStageReady(t,'ucl-league',36))return false;
     const table=championsLeagueStandings(t);
     if(table.length!==12)return false;
-    t.leagueTable=table.map((row,i)=>({teamId:row.id,position:i+1,points:row.pts,gd:row.gd,gf:row.gf}));
+    t.leagueTable=table.map((row,i)=>({
+      teamId:row.id,position:i+1,name:row.name,mp:row.mp,w:row.w,d:row.d,l:row.l,
+      points:row.pts,pts:row.pts,gd:row.gd,gf:row.gf,ga:row.ga,value:row.value,form:row.form
+    }));
     const pairings=[[4,11],[5,10],[6,9],[7,8]];
     t.playoffFixtureIds=pairings.map((pair,i)=>createChampionsLeagueFixture(t,table[pair[0]].id,table[pair[1]].id,'ucl-playoff','Playoff '+(i+1),i).id);
     t.phase='playoffs';
