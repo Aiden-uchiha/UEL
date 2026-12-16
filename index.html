@@ -2885,6 +2885,9 @@ function guardTournamentDownstreamEdit(fixture){
 
 const VIEWS = {};
 
+VIEWS.champions = () => renderChampionsLeague('overview');
+
+
 /* ---------- REGISTRY ---------- */
 VIEWS.registry = () => {
   const st = computePlayerStats();
@@ -3116,6 +3119,228 @@ VIEWS.matchcenter = () => {
   </div>`;
 };
 
+
+function getActiveChampionsLeague(){
+  return (app.state.tournaments||[]).find(t=>t&&t.championsLeague===true)||null;
+}
+function shuffleList(items){
+  const out=items.slice();
+  for(let i=out.length-1;i>0;i--){
+    const j=Math.floor(Math.random()*(i+1));
+    [out[i],out[j]]=[out[j],out[i]];
+  }
+  return out;
+}
+function createChampionsLeague(name,teamIds){
+  const t={
+    id:uuid(),name:name||'UEFA Champions League',championsLeague:true,teams:teamIds.slice(),
+    phase:'league',created:Date.now(),started:Date.now(),completed:false,winner:null,
+    totalMatches:47,scheduleMode:'random',playoffFixtureIds:[],quarterFinalFixtureIds:[],
+    semiFinalFixtureIds:[],finalFixtureId:null
+  };
+  const rounds=shuffleList(roundRobinRounds(shuffleList(teamIds))).slice(0,6);
+  rounds.forEach((pairs,ri)=>{
+    shuffleList(pairs).forEach(([teamAId,teamBId],pi)=>{
+      app.state.fixtures.push({
+        id:uuid(),teamAId,teamBId,competition:'UEFA Champions League',
+        round:'Matchday '+(ri+1),matchday:ri+1,date:'',legs:1,played:false,
+        stage:'ucl-league',championsLeagueId:t.id,order:pi
+      });
+    });
+  });
+  app.state.tournaments.push(t);
+  return t;
+}
+function championsLeagueFixtures(t,stage){
+  return app.state.fixtures.filter(f=>f.championsLeagueId===t.id&&(!stage||f.stage===stage));
+}
+function championsLeagueStandings(t){
+  const all=standingsSorted();
+  return t.teams.map(id=>all.find(row=>row.id===id)).filter(Boolean);
+}
+function championsLeagueWinner(f){
+  if(!f||!f.played)return null;
+  if(f.uclWinnerId===f.teamAId||f.uclWinnerId===f.teamBId)return f.uclWinnerId;
+  const m=f.matchId?matchById(f.matchId):null;
+  if(!m)return null;
+  const agg=matchAggregate(m);
+  if(!agg.legs.length||agg.a===agg.b)return null;
+  return agg.a>agg.b?m.teamAId:m.teamBId;
+}
+function championsLeagueStageReady(t,stage,count){
+  const fixtures=championsLeagueFixtures(t,stage);
+  return fixtures.length===count&&fixtures.every(f=>f.played&&(stage==='ucl-league'||!!championsLeagueWinner(f)));
+}
+function createChampionsLeagueFixture(t,a,b,stage,round,order){
+  const f={
+    id:uuid(),teamAId:a,teamBId:b,competition:'UEFA Champions League',
+    round,date:'',legs:1,played:false,stage,championsLeagueId:t.id,order
+  };
+  app.state.fixtures.push(f);
+  return f;
+}
+function progressChampionsLeague(id){
+  const t=(app.state.tournaments||[]).find(x=>x.id===id&&x.championsLeague);
+  if(!t||t.completed)return false;
+  if(t.phase==='league'){
+    if(!championsLeagueStageReady(t,'ucl-league',36))return false;
+    const table=championsLeagueStandings(t);
+    if(table.length!==12)return false;
+    t.leagueTable=table.map((row,i)=>({teamId:row.id,position:i+1,points:row.pts,gd:row.gd,gf:row.gf}));
+    const pairings=[[4,11],[5,10],[6,9],[7,8]];
+    t.playoffFixtureIds=pairings.map((pair,i)=>createChampionsLeagueFixture(t,table[pair[0]].id,table[pair[1]].id,'ucl-playoff','Playoff '+(i+1),i).id);
+    t.phase='playoffs';
+    return true;
+  }
+  if(t.phase==='playoffs'){
+    if(!championsLeagueStageReady(t,'ucl-playoff',4))return false;
+    const table=championsLeagueStandings(t);
+    const playoffs=t.playoffFixtureIds.map(id=>fixtureById(id));
+    if(playoffs.some(f=>!f||!championsLeagueWinner(f)))return false;
+    const qf=[
+      [table[0].id,championsLeagueWinner(playoffs[3])],
+      [table[1].id,championsLeagueWinner(playoffs[2])],
+      [table[2].id,championsLeagueWinner(playoffs[1])],
+      [table[3].id,championsLeagueWinner(playoffs[0])]
+    ];
+    t.quarterFinalFixtureIds=qf.map((pair,i)=>createChampionsLeagueFixture(t,pair[0],pair[1],'ucl-quarter-final','Quarter-final '+(i+1),i).id);
+    t.phase='quarter-finals';
+    return true;
+  }
+  if(t.phase==='quarter-finals'){
+    if(!championsLeagueStageReady(t,'ucl-quarter-final',4))return false;
+    const qf=t.quarterFinalFixtureIds.map(id=>fixtureById(id));
+    const winners=qf.map(championsLeagueWinner);
+    if(winners.some(x=>!x))return false;
+    t.semiFinalFixtureIds=[
+      createChampionsLeagueFixture(t,winners[0],winners[3],'ucl-semi-final','Semi-final 1',0).id,
+      createChampionsLeagueFixture(t,winners[1],winners[2],'ucl-semi-final','Semi-final 2',1).id
+    ];
+    t.phase='semi-finals';
+    return true;
+  }
+  if(t.phase==='semi-finals'){
+    if(!championsLeagueStageReady(t,'ucl-semi-final',2))return false;
+    const sf=t.semiFinalFixtureIds.map(id=>fixtureById(id));
+    const winners=sf.map(championsLeagueWinner);
+    if(winners.some(x=>!x))return false;
+    const final=createChampionsLeagueFixture(t,winners[0],winners[1],'ucl-final','Grand Final',0);
+    t.finalFixtureId=final.id;t.phase='final';
+    return true;
+  }
+  if(t.phase==='final'){
+    const final=fixtureById(t.finalFixtureId);
+    const winner=championsLeagueWinner(final);
+    if(!winner)return false;
+    t.winner=winner;t.completed=true;t.phase='completed';
+    return true;
+  }
+  return false;
+}
+function championsLeaguePlayedDownstream(f){
+  const t=getActiveChampionsLeague();
+  if(!t||!f||f.championsLeagueId!==t.id)return null;
+  const stages=['ucl-league','ucl-playoff','ucl-quarter-final','ucl-semi-final','ucl-final'];
+  const idx=stages.indexOf(f.stage);
+  if(idx<0)return null;
+  return app.state.fixtures.find(x=>x.championsLeagueId===t.id&&stages.indexOf(x.stage)>idx)||null;
+}
+function championsLeagueFixtureCard(f){
+  const A=teamById(f.teamAId),B=teamById(f.teamBId),m=f.matchId?matchById(f.matchId):null;
+  const agg=m?matchAggregate(m):null;
+  const score=agg&&agg.legs.length?agg.a+' - '+agg.b:'VS';
+  const draw=!!(f.played&&agg&&agg.legs.length&&agg.a===agg.b&&!f.uclWinnerId&&f.stage!=='ucl-league');
+  let actions='<button class="btn sm lime" data-act="match:view" data-id="'+esc(f.id)+'">'+(f.played?'📊 Match Report':'🎯 Open Match')+'</button>';
+  if(app.isAdmin){
+    if(!f.played){
+      actions+='<button class="btn sm" data-act="track:open" data-id="'+esc(f.id)+'">⚡ Tracker</button>';
+      actions+='<button class="btn sm" data-act="match:record" data-id="'+esc(f.id)+'">📝 Record</button>';
+      if(f.stage==='ucl-league')actions+='<button class="btn sm gold" data-act="champions:manual:fixture" data-id="'+esc(f.id)+'">✏️ Edit opponents</button>';
+    }else{
+      if(m&&!championsLeaguePlayedDownstream(f))actions+='<button class="btn sm" data-act="match:edit" data-id="'+esc(m.id)+'">✏️ Edit</button>';
+      if(draw)actions+='<button class="btn sm gold" data-act="champions:resolve" data-id="'+esc(f.id)+'">⚖️ Resolve draw</button>';
+    }
+  }
+  const winner=championsLeagueWinner(f);
+  const winnerLabel=winner?'<div class="tiny" style="color:var(--lime);margin-top:6px">WINNER: '+esc(teamById(winner)?.name||'')+'</div>':'';
+  return '<article class="tour-match-card"><div class="tour-match-meta"><span>'+esc(f.round||'Champions League')+'</span><span>'+(f.played?'FINISHED':'UPCOMING')+' · 1 LEG</span></div>'+
+    '<div class="tour-match-teams"><div>'+teamSide(A,34)+'</div><b class="tour-match-score">'+score+'</b><div>'+teamSide(B,34,true)+'</div></div>'+
+    winnerLabel+'<div class="tour-match-actions">'+actions+'</div></article>';
+}
+function openChampionsLeagueCreator(){
+  const selected=app.state.teams.slice(0,12).map(t=>t.id);
+  const html='<label class="fl">Competition name</label><input id="ucl_name" maxlength="80" value="UEFA Champions League">'+
+    '<p class="hint">Select exactly 12 teams. UEL generates six random matchdays first. You can also manually edit any matchday before its first result.</p>'+
+    '<div class="grid g2" id="ucl_team_picker">'+app.state.teams.map(t=>'<label class="checkrow"><input type="checkbox" value="'+esc(t.id)+'" '+(selected.includes(t.id)?'checked':'')+'><span>'+teamLogo(t,22)+' '+esc(t.name)+'</span></label>').join('')+'</div>';
+  openModal('🏆 Create Champions League',html,'<button class="btn lime" data-act="champions:create:save">Create 6-match league phase</button><button class="btn" data-act="modal:close">Cancel</button>');
+}
+function openChampionsMatchdayEditor(t,matchday){
+  const fixtures=championsLeagueFixtures(t,'ucl-league').filter(f=>Number(f.matchday)===Number(matchday)).sort((a,b)=>(a.order||0)-(b.order||0));
+  if(fixtures.length!==6||fixtures.some(f=>f.played))return toast('This matchday cannot be edited after a match has been played.','err');
+  const options=id=>t.teams.map(teamId=>'<option value="'+esc(teamId)+'" '+(id===teamId?'selected':'')+'>'+esc(teamById(teamId)?.name||'Unknown')+'</option>').join('');
+  let html='<p class="hint">Use every team exactly once in this matchday. The same opponent pair cannot appear on another matchday.</p>';
+  fixtures.forEach((f,i)=>{
+    html+='<div class="field-row" style="margin-bottom:10px"><div><label class="fl">Match '+(i+1)+' · Home</label><select id="ucl_md_'+i+'_a">'+options(f.teamAId)+'</select></div><div><label class="fl">Away</label><select id="ucl_md_'+i+'_b">'+options(f.teamBId)+'</select></div></div>';
+  });
+  openModal('✏️ Manually select opponents · Matchday '+matchday,html,'<button class="btn lime" data-act="champions:manual:save" data-id="'+esc(t.id)+'" data-matchday="'+matchday+'">Save opponents</button><button class="btn" data-act="modal:close">Cancel</button>');
+}
+function openChampionsDrawResolver(f){
+  const options='<option value="">Choose winner</option><option value="'+esc(f.teamAId)+'">'+esc(teamById(f.teamAId)?.name||'Home team')+'</option><option value="'+esc(f.teamBId)+'">'+esc(teamById(f.teamBId)?.name||'Away team')+'</option>';
+  openModal('⚖️ Resolve tied knockout match','<p class="hint">The score is tied. Select the team that advanced after extra time or a penalty shootout.</p><label class="fl">Advancing team</label><select id="ucl_winner">'+options+'</select>','<button class="btn lime" data-act="champions:resolve:save" data-id="'+esc(f.id)+'">Confirm winner</button><button class="btn" data-act="modal:close">Cancel</button>');
+}
+function championsLeagueMatchesByStage(t,stage){
+  return championsLeagueFixtures(t,stage).slice().sort((a,b)=>(a.matchday||a.order||0)-(b.matchday||b.order||0));
+}
+function renderChampionsLeague(page){
+  if(app.state.competitionMode!=='champions'){
+    return '<div class="view-head"><h2>🏆 Champions League</h2></div><div class="empty"><p>Switch to Champions League Mode to create or view its separate competition.</p>'+(app.isAdmin?'<button class="btn lime" data-act="competition:mode" data-mode="champions">Switch to Champions League Mode</button>':'')+'</div>';
+  }
+  const t=getActiveChampionsLeague();
+  if(!t){
+    return '<div class="view-head"><h2>🏆 Champions League</h2></div><div class="empty"><span class="big">🌍</span>No Champions League has been set up yet. Select 12 teams to begin.'+(app.isAdmin?'<p><button class="btn lime" data-act="champions:create">Create Champions League</button></p>':'')+'</div>';
+  }
+  const table=championsLeagueStandings(t);
+  const all=championsLeagueFixtures(t);
+  const stageNames=[['ucl-league','League Phase'],['ucl-playoff','Knockout Playoffs'],['ucl-quarter-final','Quarter-Finals'],['ucl-semi-final','Semi-Finals'],['ucl-final','Grand Final']];
+  const played=all.filter(f=>f.played).length;
+  let html='<div class="tour-page"><section class="tour-hero"><div class="tour-hero-top"><span>UEFA-STYLE LEAGUE PHASE · 12 TEAMS</span><span class="pill '+(t.completed?'li':'cy')+'">'+esc(String(t.phase||'league').toUpperCase())+'</span></div>'+
+    '<h1>🏆 '+esc(t.name)+'</h1><p>Six opponents per team · Win 3 points · Draw 1 point · Loss 0 points</p>'+
+    '<div class="tour-hero-stats"><div><b>12</b><span>TEAMS</span></div><div><b>6</b><span>MATCHES PER TEAM</span></div><div><b>'+played+'/47</b><span>PLAYED</span></div><div><b>'+all.length+'/47</b><span>FIXTURES</span></div></div>'+
+    (t.completed?'<div class="tour-hero-champion">🏆 CHAMPION: '+teamLink(teamById(t.winner),30)+'</div>':'')+'</section>'+
+    '<div class="tour-page-actions"><div class="head-actions">'+
+    (app.isAdmin&&!t.completed?'<button class="btn sm" data-act="champions:advance" data-id="'+esc(t.id)+'">↗ Update qualification</button>':'')+
+    (app.isAdmin&&t.phase==='league'&&!all.some(f=>f.played)?'<button class="btn sm gold" data-act="champions:reshuffle" data-id="'+esc(t.id)+'">🔀 Regenerate random schedule</button>':'')+
+    (app.isAdmin?'<button class="btn sm danger" data-act="champions:delete" data-id="'+esc(t.id)+'">Delete Competition</button>':'')+
+    '</div></div>';
+  const leagueFixtures=championsLeagueFixtures(t,'ucl-league');
+  html+='<section class="tour-panel"><div class="tour-panel-head"><div><span>36 MATCHES · 6 MATCHDAYS</span><h3>League Phase Table</h3></div></div>'+
+    '<div class="tblwrap"><table><thead><tr><th>#</th><th>Team</th><th class="num">MP</th><th class="num">W</th><th class="num">D</th><th class="num">L</th><th class="num">GF</th><th class="num">GA</th><th class="num">GD</th><th class="num">PTS</th><th>Qualification</th></tr></thead><tbody>';
+  table.forEach((row,i)=>{
+    const q=i<4?'<span class="pill li">QF</span>':'<span class="pill cy">PLAYOFF</span>';
+    html+='<tr><td>'+(i+1)+'</td><td>'+teamLink(teamById(row.id),22)+'</td><td class="num">'+row.mp+'</td><td class="num">'+row.w+'</td><td class="num">'+row.d+'</td><td class="num">'+row.l+'</td><td class="num">'+row.gf+'</td><td class="num">'+row.ga+'</td><td class="num">'+(row.gd>0?'+':'')+row.gd+'</td><td class="num" style="color:var(--gold);font-weight:900">'+row.pts+'</td><td>'+(table.length===12?q:'—')+'</td></tr>';
+  });
+  html+='</tbody></table></div></section>';
+  if(page!=='table'){
+    for(let day=1;day<=6;day++){
+      const fixtures=leagueFixtures.filter(f=>Number(f.matchday)===day).sort((a,b)=>(a.order||0)-(b.order||0));
+      html+='<section class="tour-matchday"><div class="tour-matchday-head"><div><span>ROUND '+String(day).padStart(2,'0')+'</span><h2>Matchday '+day+'</h2></div><b>'+fixtures.filter(f=>f.played).length+'/6 COMPLETED</b>'+
+        (app.isAdmin&&!fixtures.some(f=>f.played)?'<button class="btn sm" data-act="champions:manual:open" data-matchday="'+day+'">✏️ Edit opponents</button>':'')+
+        '</div><div class="grid g2">'+fixtures.map(championsLeagueFixtureCard).join('')+'</div></section>';
+    }
+  }
+  if(t.phase!=='league'||all.some(f=>f.stage!=='ucl-league')){
+    stageNames.slice(1).forEach(([stage,label])=>{
+      const fixtures=championsLeagueMatchesByStage(t,stage);
+      if(!fixtures.length)return;
+      html+='<section class="tour-panel" style="margin-top:18px"><div class="tour-panel-head"><div><span>ELIMINATION ROUND</span><h3>'+label+'</h3></div><b>'+fixtures.filter(f=>f.played).length+'/'+fixtures.length+'</b></div><div class="grid g2">'+fixtures.map(championsLeagueFixtureCard).join('')+'</div></section>';
+    });
+  }
+  if(app.isAdmin&&t.phase==='league'&&!leagueFixtures.every(f=>f.played)){
+    html+='<p class="hint">League phase must be completed before qualification begins. Each of the 12 teams has six different opponents.</p>';
+  }
+  return html+'</div>';
+}
+
 function roundRobinRounds(ids){
   const list = ids.slice();
   if (list.length % 2) list.push(null);
@@ -3173,6 +3398,7 @@ function moveFixture(id, dir){
 
 VIEWS.fixtures = () => {
   const s = app.state;
+  if(s.competitionMode==='champions')return renderChampionsLeague('fixtures');
   const tournamentMode=s.competitionMode==='tournament';
   const activeTournament=tournamentMode?getActiveTournament():null;
   const visibleFixtures=tournamentMode?s.fixtures.filter(f=>!activeTournament||f.tournamentId===activeTournament.id):s.fixtures.filter(f=>!f.tournamentId);
@@ -3522,6 +3748,7 @@ function renderMatchDetailPage(){
 }
 VIEWS.matchdetail=()=>renderMatchDetailPage();
 VIEWS.standings = () => {
+  if(app.state.competitionMode==='champions')return renderChampionsLeague('table');
   if(app.state.competitionMode==='tournament'){
     const t=getActiveTournament();
     let out='<div class="view-head"><h2><span class="emoji float">🏆</span> '+esc(t?t.name:'Tournament')+' · Group Tables & Knockout</h2></div>';
