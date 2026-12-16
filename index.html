@@ -2616,6 +2616,7 @@ function applyMatchToState(m,fixture){
   if(fixture){fixture.played=true;fixture.matchId=m.id;}
   if(app.state.competitionMode==='league')applyLoanLegsForMatch(m);
   if(fixture&&fixture.tournamentId)progressTournament(fixture.tournamentId);
+  if(fixture&&fixture.championsLeagueId)progressChampionsLeague(fixture.championsLeagueId);
 }
 
 function createTournament(name, teamIds, groupCount, koLegs){
@@ -4817,7 +4818,7 @@ VIEWS.logs = () => {
 };
 
 const NAV_ITEMS = [
-  ['registry','🏛️','Registry'],['matchcenter','⚡','Match Center'],['fixtures','📅','Fixtures'],
+  ['registry','🏛️','Registry'],['champions','🏆','Champions League'],['matchcenter','⚡','Match Center'],['fixtures','📅','Fixtures'],
   ['results','📊','Results'],['standings','🏆','Standings'],['players','🌟','Players'],
   ['teams','🛡️','Teams'],['awards','🎖️','Awards'],
   ['archive','🗄️','Archive'],['guide','📖','Guide']
@@ -4825,7 +4826,7 @@ const NAV_ITEMS = [
 
 function renderNav(){
   const nav = $('#nav');
-  const activeView = app.currentView === 'matchdetail' ? (matchById(app._matchViewId) ? 'results' : 'fixtures')
+  const activeView = app.currentView === 'matchdetail' ? (app.state.competitionMode==='champions'?'champions':(matchById(app._matchViewId) ? 'results' : 'fixtures'))
     : app.currentView === 'teamprofile' ? 'teams'
     : app.currentView === 'playerprofile' ? 'players'
     : (app.currentView === 'ballonDor'||app.currentView === 'awarddetail') ? 'awards' : app.currentView;
@@ -4844,8 +4845,10 @@ function renderNav(){
     : `<button class="navbtn ghost" data-act="login"><span class="emoji">🔐</span>Admin Login</button>`;
 
   if(!ARCHIVE_MODE&&app.isAdmin){
-    const mode=app.state.competitionMode==='tournament'?'tournament':'league';
-    html += '<button class="navbtn admin" data-act="competition:mode" data-mode="'+(mode==='league'?'tournament':'league')+'">⇄ Switch to '+(mode==='league'?'Tournament':'League')+'</button>';
+    const current=normalizeCompetitionMode(app.state.competitionMode);
+    const next=current==='league'?'tournament':current==='tournament'?'champions':'league';
+    const nextName=next==='league'?'League':next==='tournament'?'Tournament':'Champions League';
+    html += '<button class="navbtn admin" data-act="competition:mode" data-mode="'+next+'">⇄ Switch to '+nextName+'</button>';
   }
   nav.innerHTML = html;
   updateUndoButton();
@@ -4855,10 +4858,12 @@ function renderNav(){
   brandLogo.title=app.isAdmin&&!ARCHIVE_MODE?'Change league logo':'League logo';
   const activeCompetitionName=app.state.competitionMode==='tournament'
     ? ((getActiveTournament()&&getActiveTournament().name)||app.state.leagueName)
-    : app.state.leagueName;
+    : app.state.competitionMode==='champions'
+      ? ((getActiveChampionsLeague()&&getActiveChampionsLeague().name)||'Champions League')
+      : app.state.leagueName;
   $('#brandName').textContent = activeCompetitionName;
   document.title = activeCompetitionName + ' — ' + app.state.seasonName + ' | UEL';
-  $('#seasonChip').textContent = app.state.seasonName + ' · ' + (app.state.competitionMode==='tournament'?'TOURNAMENT MODE':'LEAGUE MODE');
+  $('#seasonChip').textContent = app.state.seasonName + ' · ' + (app.state.competitionMode==='tournament'?'TOURNAMENT MODE':app.state.competitionMode==='champions'?'CHAMPIONS LEAGUE MODE':'LEAGUE MODE');
   if (ARCHIVE_MODE){
     const badge = $('#cloudBadge');
     badge.textContent = 'ARCHIVE';
@@ -6340,7 +6345,7 @@ document.addEventListener('click', async e => {
     const pid = id || app._marketSelectedPlayerId;
     const buyerId = $('#m_buyer') ? $('#m_buyer').value : '';
     const type = $('#m_type') ? $('#m_type').value : 'transfer';
-    if (app.state.competitionMode === 'tournament' && type === 'loan') return toast('🏆 Loans are disabled in Tournament Mode. Use a full transfer instead.', 'err');
+    if (['tournament','champions'].includes(app.state.competitionMode) && type === 'loan') return toast('🏆 Loans are disabled in Tournament and Champions League modes. Use a full transfer instead.', 'err');
     const p = playerById(pid);
     const buyer = app.state.teams.find(t => t.id === buyerId);
     if (!p || !buyer) return toast('⚠️ Select a player and destination team', 'err');
@@ -6718,6 +6723,7 @@ document.addEventListener('click', async e => {
     if (!app.isAdmin) return;
     const f = fixtureById(id), m = f && f.matchId ? matchById(f.matchId) : null;
     if (!f || !m) return toast('⚠️ Match result not found', 'err');
+    if(f.championsLeagueId&&championsLeaguePlayedDownstream(f))return toast('🔒 This Champions League result is locked after a later round has been generated.','err');
     if(guardTournamentDownstreamEdit(f))return;
     const isFinal = f.stage === 'ko' && String(f.round || '').toLowerCase() === 'final';
     const minimumLegs = isFinal ? 4 : 2;
@@ -6786,6 +6792,7 @@ document.addEventListener('click', async e => {
     const m = matchById(id);
     if (!m) return;
     const f = fixtureById(m.fixtureId);
+    if(f&&f.championsLeagueId&&championsLeaguePlayedDownstream(f))return toast('🔒 This Champions League result is locked after a later round has been generated.','err');
     if(f&&guardTournamentDownstreamEdit(f))return;
     if (!confirm('Delete this result? Team treasuries will be reverted.')) return;
     revertLoanSettlements(m);
@@ -7571,7 +7578,7 @@ function marketDealPanelHTML(p){
     </div>`;
   }
   const value = computePlayerStats()[p.id]?.playerValue || p.startingValue || econ().playerStart;
-  const tournamentMode = app.state.competitionMode === 'tournament';
+  const tournamentMode = ['tournament','champions'].includes(app.state.competitionMode);
   const duration = Math.max(1, Number(econ().loanLegs) || 2);
   const totalFee = Math.max(0, Math.round(value * (Math.max(0, Number(econ().loanPct) || 0) / 100)));
   return `<div class="market-deal-card">
