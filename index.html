@@ -3359,7 +3359,7 @@ function renderChampionsLeague(page){
     '<div class="tour-hero-stats"><div><b>12</b><span>TEAMS</span></div><div><b>6</b><span>MATCHES PER TEAM</span></div><div><b>'+played+'/47</b><span>PLAYED</span></div><div><b>'+all.length+'/47</b><span>FIXTURES</span></div></div>'+
     (t.completed?'<div class="tour-hero-champion">🏆 CHAMPION: '+teamLink(teamById(t.winner),30)+'</div>':'')+'</section>'+
     '<div class="tour-page-actions"><div class="head-actions">'+
-    (app.isAdmin?'<button class="btn sm danger" data-act="champions:delete" data-id="'+esc(t.id)+'">Delete Competition</button>':'')+
+
     '</div></div>';
   const leagueFixtures=championsLeagueFixtures(t,'ucl-league');
   html+='<section class="tour-panel"><div class="tour-panel-head"><div><span>36 MATCHES · 6 MATCHDAYS</span><h3>League Phase Table</h3></div></div>'+
@@ -6934,22 +6934,6 @@ document.addEventListener('click', async e => {
     toast(changed?'✅ Winner confirmed and the next stage was generated.':'✅ Winner confirmed.','ok');
     return;
   }
-  if (act === 'champions:delete'){
-    if(!app.isAdmin)return;
-    const t=getActiveChampionsLeague();
-    if(!t||t.id!==id)return;
-    if(!confirm('Delete this Champions League competition and all its fixtures/results? League and Tournament data are not affected.'))return;
-    const linkedFixtures=championsLeagueFixtures(t);
-    const linked=new Set(linkedFixtures.map(f=>f.id));
-    const linkedMatches=new Set(linkedFixtures.map(f=>f.matchId).filter(Boolean));
-    app.state.matches=app.state.matches.filter(m=>!linked.has(m.fixtureId)&&!linkedMatches.has(m.id));
-    app.state.fixtures=app.state.fixtures.filter(f=>f.championsLeagueId!==t.id);
-    app.state.tournaments=app.state.tournaments.filter(x=>x.id!==t.id);
-    await logAdmin('Deleted Champions League '+t.name);
-    await saveState();render();toast('Champions League deleted. Other competition modes are untouched.','ok');
-    return;
-  }
-
   if (act === 'tournament:create'){
     if (!app.isAdmin) return;
     if(app.state.competitionMode!=='tournament')return toast('Switch to Tournament Mode first.','err');
