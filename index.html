@@ -768,11 +768,16 @@ function switchCompetitionMode(mode){
   });
   app.state.competitionMode=mode;
   app.state.matches=next.matches;app.state.fixtures=next.fixtures;app.state.tournaments=next.tournaments;
-  app.currentView=mode==='league'?'standings':mode==='champions'?'champions':'fixtures';app._tourId=null;app._tourTab='matchdays';
+  app.currentView=mode==='league'?'standings':'fixtures';app._tourId=null;app._tourTab='matchdays';
   const activeTournament=mode==='tournament'?getActiveTournament():null;
   app._tourViewId=activeTournament?activeTournament.id:null;
-  const modeName=mode==='league'?'League':mode==='tournament'?'Tournament':'Champions League';
-  saveState().then(ok=>{render();toast(ok?'Competition mode changed to '+modeName+'.':'Mode changed locally, but cloud save failed. Do not reload until connection is restored.',ok?'ok':'err');});
+  const autoCreated=mode==='champions'?ensureChampionsLeagueAutoStart():false;
+  const modeName=mode==='league'?'League Mode':mode==='tournament'?'Tournament Mode':'Champions League Mode';
+  saveState().then(ok=>{
+    render();
+    const detail=autoCreated?' Champions League has been generated automatically with 12 teams and 36 fixtures.':'';
+    toast(ok?'Switched to '+modeName+'.'+detail:'Mode changed locally, but cloud save failed. Do not reload until connection is restored.',ok?'ok':'err');
+  });
 }
 function hydrate(raw){
   const d = defaultState();
@@ -2888,9 +2893,6 @@ function guardTournamentDownstreamEdit(fixture){
 
 const VIEWS = {};
 
-VIEWS.champions = () => renderChampionsLeague('overview');
-
-
 /* ---------- REGISTRY ---------- */
 VIEWS.registry = () => {
   const st = computePlayerStats();
@@ -3137,7 +3139,7 @@ function shuffleList(items){
 function createChampionsLeague(name,teamIds){
   const t={
     id:uuid(),name:name||'UEFA Champions League',championsLeague:true,teams:teamIds.slice(),
-    phase:'league',created:Date.now(),started:Date.now(),completed:false,winner:null,
+    autoStarted:true,phase:'league',created:Date.now(),started:Date.now(),completed:false,winner:null,
     totalMatches:47,scheduleMode:'random',playoffFixtureIds:[],quarterFinalFixtureIds:[],
     semiFinalFixtureIds:[],finalFixtureId:null
   };
@@ -3153,6 +3155,14 @@ function createChampionsLeague(name,teamIds){
   });
   app.state.tournaments.push(t);
   return t;
+}
+function ensureChampionsLeagueAutoStart(){
+  if(app.state.competitionMode!=='champions'||getActiveChampionsLeague())return false;
+  if(app.state.teams.length<12)return false;
+  const teams=app.state.teams.slice(0,12);
+  if(teams.length!==12)return false;
+  createChampionsLeague('UEFA Champions League',teams.map(team=>team.id));
+  return true;
 }
 function championsLeagueFixtures(t,stage){
   return app.state.fixtures.filter(f=>f.championsLeagueId===t.id&&(!stage||f.stage===stage));
@@ -3340,7 +3350,12 @@ function renderChampionsLeague(page){
   }
   const t=getActiveChampionsLeague();
   if(!t){
-    return '<div class="view-head"><h2>🏆 Champions League</h2></div><div class="empty"><span class="big">🌍</span>No Champions League has been set up yet. Select 12 teams to begin.'+(app.isAdmin?'<p><button class="btn lime" data-act="champions:create">Create Champions League</button></p>':'')+'</div>';
+    const registered=Math.min(app.state.teams.length,12);
+    const remaining=Math.max(0,12-registered);
+    return '<div class="view-head"><h2>🏆 Champions League Mode</h2></div><div class="empty"><span class="big">🌍</span>'+
+      '<h3>Waiting for 12 registered teams</h3><p>'+registered+' / 12 teams registered.</p>'+
+      (remaining?'<p>Register '+remaining+' more team'+(remaining===1?'':'s')+' in Registry. The competition will generate automatically when team 12 is saved.</p>':'<p>The competition will start automatically.</p>')+
+      '</div>';
   }
   const table=championsLeagueStandings(t);
   const all=championsLeagueFixtures(t);
@@ -3351,8 +3366,6 @@ function renderChampionsLeague(page){
     '<div class="tour-hero-stats"><div><b>12</b><span>TEAMS</span></div><div><b>6</b><span>MATCHES PER TEAM</span></div><div><b>'+played+'/47</b><span>PLAYED</span></div><div><b>'+all.length+'/47</b><span>FIXTURES</span></div></div>'+
     (t.completed?'<div class="tour-hero-champion">🏆 CHAMPION: '+teamLink(teamById(t.winner),30)+'</div>':'')+'</section>'+
     '<div class="tour-page-actions"><div class="head-actions">'+
-    (app.isAdmin&&!t.completed?'<button class="btn sm" data-act="champions:advance" data-id="'+esc(t.id)+'">↗ Update qualification</button>':'')+
-    (app.isAdmin&&t.phase==='league'&&!all.some(f=>f.played)?'<button class="btn sm gold" data-act="champions:reshuffle" data-id="'+esc(t.id)+'">🔀 Regenerate random schedule</button>':'')+
     (app.isAdmin?'<button class="btn sm danger" data-act="champions:delete" data-id="'+esc(t.id)+'">Delete Competition</button>':'')+
     '</div></div>';
   const leagueFixtures=championsLeagueFixtures(t,'ucl-league');
@@ -4861,7 +4874,7 @@ VIEWS.logs = () => {
 };
 
 const NAV_ITEMS = [
-  ['registry','🏛️','Registry'],['champions','🏆','Champions League'],['matchcenter','⚡','Match Center'],['fixtures','📅','Fixtures'],
+  ['registry','🏛️','Registry'],['matchcenter','⚡','Match Center'],['fixtures','📅','Fixtures'],
   ['results','📊','Results'],['standings','🏆','Standings'],['players','🌟','Players'],
   ['teams','🛡️','Teams'],['awards','🎖️','Awards'],
   ['archive','🗄️','Archive'],['guide','📖','Guide']
@@ -4869,7 +4882,7 @@ const NAV_ITEMS = [
 
 function renderNav(){
   const nav = $('#nav');
-  const activeView = app.currentView === 'matchdetail' ? (app.state.competitionMode==='champions'?'champions':(matchById(app._matchViewId) ? 'results' : 'fixtures'))
+  const activeView = app.currentView === 'matchdetail' ? (app.state.competitionMode==='champions'?'fixtures':(matchById(app._matchViewId) ? 'results' : 'fixtures'))
     : app.currentView === 'teamprofile' ? 'teams'
     : app.currentView === 'playerprofile' ? 'players'
     : (app.currentView === 'ballonDor'||app.currentView === 'awarddetail') ? 'awards' : app.currentView;
@@ -4889,11 +4902,12 @@ function renderNav(){
 
   if(!ARCHIVE_MODE&&app.isAdmin){
     const current=normalizeCompetitionMode(app.state.competitionMode);
-    const next=current==='league'?'tournament':current==='tournament'?'champions':'league';
-    const nextName=next==='league'?'League':next==='tournament'?'Tournament':'Champions League';
-    html += '<button class="navbtn admin" data-act="competition:mode" data-mode="'+next+'">⇄ Switch to '+nextName+'</button>';
+    html += '<span style="display:flex;align-items:center;flex:0 0 auto;padding:0 5px;color:var(--dim);font-size:9px;font-weight:900;letter-spacing:1.2px">COMPETITION MODE</span>'+
+      [['league','⚽','League Mode'],['tournament','🏆','Tournament Mode'],['champions','🌍','Champions League Mode']].map(([mode,icon,label])=>
+        '<button class="navbtn admin mode-option '+(current===mode?'active':'')+'" data-act="competition:mode" data-mode="'+mode+'" aria-pressed="'+(current===mode?'true':'false')+'"><span class="emoji">'+icon+'</span>'+label+'</button>'
+      ).join('');
   }
-  nav.innerHTML = html;
+  nav.innerHTML = html;  nav.innerHTML = html;
   updateUndoButton();
   const brandLogo=$('#brandLogo');
   brandLogo.innerHTML=renderLeagueLogo();
@@ -6097,16 +6111,18 @@ document.addEventListener('click', async e => {
     if (!name) return toast('⚠️ Name required', 'err');
     const t = {
       id: uuid(), name,
-      competitionValues:{league:Number($('#f_teamValue').value)||econ().teamStart,tournament:Number($('#f_teamValue').value)||econ().teamStart},
+      competitionValues:{league:Number($('#f_teamValue').value)||econ().teamStart,tournament:Number($('#f_teamValue').value)||econ().teamStart,champions:Number($('#f_teamValue').value)||econ().teamStart},
       color: $('#f_teamColor').value,
       logo: ($('#f_teamLogo') ? $('#f_teamLogo').value.trim() : ''),
       value: Number($('#f_teamValue').value) || econ().teamStart,
       stats: {}
     };
     app.state.teams.push(t);
+    const autoStarted=ensureChampionsLeagueAutoStart();
     await logAdmin('Created team "' + name + '"');
+    if(autoStarted)await logAdmin('Automatically generated Champions League after registering 12 teams');
     await saveState(); closeModal(); render();
-    toast('✅ Team created', 'ok');
+    toast(autoStarted?'✅ Team 12 registered. Champions League generated automatically with 36 fixtures.':'✅ Team created', 'ok');
     return;
   }
   if (act === 'team:edit'){
@@ -6862,28 +6878,8 @@ document.addEventListener('click', async e => {
     navigateToRoute('matchdetail/' + encodeURIComponent(app._matchViewId) + (tab === 'lineups' ? '/lineups' : ''));
     return;
   }
-  if (act === 'match:back'){ go(app.state.competitionMode==='champions'?'champions':'fixtures'); return; }
+  if (act === 'match:back'){ go('fixtures'); return; }
 
-  if (act === 'champions:create'){
-    if(!app.isAdmin)return;
-    if(app.state.competitionMode!=='champions')return toast('Switch to Champions League Mode first.','err');
-    if(getActiveChampionsLeague())return toast('A Champions League already exists for this season.','err');
-    if(app.state.teams.length<12)return toast('The Champions League needs at least 12 registered teams.','err');
-    openChampionsLeagueCreator();
-    return;
-  }
-  if (act === 'champions:create:save'){
-    if(!app.isAdmin)return;
-    const ids=$('#ucl_team_picker input:checked').map(el=>el.value);
-    if(ids.length!==12||new Set(ids).size!==12)return toast('Select exactly 12 different teams.','err');
-    const name=($('#ucl_name')?.value||'UEFA Champions League').trim()||'UEFA Champions League';
-    const created=createChampionsLeague(name,ids);
-    await logAdmin('Created '+name+' with 12 teams and 36 league-phase fixtures');
-    const saved=await saveState({suppressErrorToast:true});
-    closeModal();app.currentView='champions';render();
-    toast(saved?'🏆 Champions League created: 36 fixtures, six per team.':'Champions League created locally, but the cloud save failed.',saved?'ok':'err');
-    return;
-  }
   if (act === 'champions:manual:open'){
     if(!app.isAdmin)return;
     const t=getActiveChampionsLeague();
@@ -6929,16 +6925,6 @@ document.addEventListener('click', async e => {
     t.scheduleMode='random';
     await logAdmin('Regenerated Champions League random schedule');
     await saveState();render();toast('🔀 New six-matchday draw generated.','ok');
-    return;
-  }
-  if (act === 'champions:advance'){
-    if(!app.isAdmin)return;
-    const t=getActiveChampionsLeague();
-    if(!t||t.id!==id)return;
-    const before=t.phase,changed=progressChampionsLeague(t.id);
-    if(!changed)return toast('The current stage is not complete yet, or a knockout draw needs a winner selected.','err');
-    await logAdmin('Advanced Champions League from '+before+' to '+t.phase);
-    await saveState();render();toast('➡️ Champions League advanced to '+t.phase+'.','ok');
     return;
   }
   if (act === 'champions:resolve'){
