@@ -7744,7 +7744,7 @@ function marketDealPanelHTML(p){
     <div class="kv"><span>Estimated player value</span><b>${money(value)}</b></div>
     <label class="fl">Destination team</label>
     <select id="m_buyer">${teamOptions((app.state.teams.find(t => t.id !== p.teamId) || {}).id)}</select>
-    ${tournamentMode ? `<div class="hint" style="margin-top:8px">🏆 Tournament Mode: only full transfers are allowed. Player loans are disabled for this competition.</div>` : `<label class="fl">Deal type</label>
+    ${tournamentMode ? `<div class="hint" style="margin-top:8px">🏆 Tournament and Champions League modes: only full transfers are allowed. Player loans are disabled for these competitions.</div>` : `<label class="fl">Deal type</label>
     <select id="m_type">
       <option value="transfer">Full transfer — ${money(value)}</option>
       <option value="loan">Loan — up to ${money(totalFee)} across ${duration} played legs</option>
@@ -8100,7 +8100,9 @@ async function archiveSeason(){
     leagueName: app.state.leagueName, seasonName: app.state.seasonName,
     competitionMode, competitionName, playerAwards,
     archivedAt: Date.now(),
-    champion: table[0] ? table[0].name : null,
+    champion: app.state.competitionMode==='champions'
+      ? ((getActiveChampionsLeague()&&getActiveChampionsLeague().winner&&teamById(getActiveChampionsLeague().winner))?teamById(getActiveChampionsLeague().winner).name:null)
+      : (table[0] ? table[0].name : null),
     standings: table.map(r => ({ name: r.name, mp:r.mp, w:r.w, d:r.d, l:r.l, gf:r.gf, ga:r.ga, gd:r.gd, pts:r.pts, value:r.value })),
     topPlayers,
     ballonTop5: bd.map(r => ({ name: r.player.name, team: teamById(r.player.teamId).name, pts: Math.round(r.pts) })),
