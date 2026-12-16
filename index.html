@@ -4187,8 +4187,9 @@ function tournamentGroupMatchdays(t){
 
 function tournamentMatches(t){
   return app.state.matches.filter(m => {
-    if (m.tournamentId === t.id) return true;
     const f = m.fixtureId ? fixtureById(m.fixtureId) : null;
+    if(t.championsLeague)return !!(f&&f.championsLeagueId===t.id);
+    if (m.tournamentId === t.id) return true;
     return !!(f && f.tournamentId === t.id);
   });
 }
@@ -8005,13 +8006,18 @@ async function archiveSeason(){
   })).sort((a,b) => (b.goals*5 + b.assists*3) - (a.goals*5 + a.assists*3)).slice(0, 25);
 
   const tournamentHistory = (app.state.tournaments || []).map(t => {
-    const fixtures = app.state.fixtures.filter(f => f.tournamentId === t.id);
+    const fixtures = app.state.fixtures.filter(f => f.tournamentId === t.id || (t.championsLeague && f.championsLeagueId === t.id));
     const matches = tournamentMatches(t);
     return {
       id:t.id, name:t.name, phase:t.phase, completed:!!t.completed,
       winnerId:t.winner || null, winner:t.winner && teamById(t.winner) ? teamById(t.winner).name : null,
       teams:(t.teams || []).map(id => ({id,name:teamById(id)?.name || 'Unknown team'})),
-      groups:(t.groups || []).map((ids,gi) => ({
+      groups:t.championsLeague ? [{
+        name:'League Phase',
+        standings:championsLeagueStandings(t).map(row => ({
+          team:row.name,mp:row.mp,w:row.w,d:row.d,l:row.l,gf:row.gf,ga:row.ga,gd:row.gd,pts:row.pts
+        }))
+      }] : (t.groups || []).map((ids,gi) => ({
         name:'Group '+String.fromCharCode(65+gi),
         standings:groupStandings(t,gi).map(row => ({
           team:row.name,mp:row.mp,w:row.w,d:row.d,l:row.l,gf:row.gf,ga:row.ga,gd:row.gd,pts:row.pts
